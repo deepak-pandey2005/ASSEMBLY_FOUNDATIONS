@@ -67,3 +67,13 @@ In NASM 64-bit Assembly:
 ## 3. Hands-on Code Files in this Module
 - [`branches.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/04_control_flow/branches.asm) - `if / else-if / else` structure.
 - [`loop_sum.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/04_control_flow/loop_sum.asm) - Counting loops, array summation, and conditional exits.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+Jcc Signed vs Unsigned: JG/JL inspect SF^OF|ZF | JA/JB inspect CF|ZF
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Sum 1..9 (= 45) - 3 = 42 in a loop`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

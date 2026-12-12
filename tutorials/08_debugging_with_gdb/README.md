@@ -49,3 +49,14 @@ gdb -tui -ex "layout asm" -ex "layout regs" ./program
 ## 3. Hands-on Code Files in this Module
 - [`debug_target.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/08_debugging_with_gdb/debug_target.asm) - Specially crafted program with math and flags to step through with GDB.
 - Run `make debug-target` to automatically launch GDB loaded with this binary!
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+System V AMD64 Register & Stack Frame Layout:
+  [RBP+8] Return Addr | [RBP] Saved RBP | [RBP-8..] Locals (16B aligned RSP)
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Practice kata for 08_debugging_with_gdb: return exit code 42 via sys_exit (60)`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

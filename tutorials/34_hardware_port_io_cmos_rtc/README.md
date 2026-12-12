@@ -44,3 +44,14 @@ CPU
 
 ## 2. Hands-on Code Files in this Module
 - [`cmos_rtc.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/34_hardware_port_io_cmos_rtc/cmos_rtc.asm) - Tests user-space port permissions with `sys_ioperm`, queries the motherboard CMOS real-time clock, decodes BCD hardware registers, and formats the UTC timestamp.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+System V AMD64 Register & Stack Frame Layout:
+  [RBP+8] Return Addr | [RBP] Saved RBP | [RBP-8..] Locals (16B aligned RSP)
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Practice kata for 34_hardware_port_io_cmos_rtc: return exit code 42 via sys_exit (60)`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

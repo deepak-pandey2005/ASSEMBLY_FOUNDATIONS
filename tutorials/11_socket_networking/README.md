@@ -42,3 +42,14 @@ Unlike 32-bit Linux, which routed network calls through `sys_socketcall` (syscal
 
 ## 3. Hands-on Code Files in this Module
 - [`tcp_webserver.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/11_socket_networking/tcp_webserver.asm) - Fully functional HTTP/1.1 micro-webserver on port 8080 with automated test client.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+System V AMD64 Register & Stack Frame Layout:
+  [RBP+8] Return Addr | [RBP] Saved RBP | [RBP-8..] Locals (16B aligned RSP)
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Practice kata for 11_socket_networking: return exit code 42 via sys_exit (60)`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

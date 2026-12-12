@@ -1,35 +1,44 @@
-# Standalone Makefile for Terminal Snake Game
+# Standalone Makefile for Terminal Snake Game (unopt + opt + C ref)
 
-NASM := nasm
+NASM      := nasm
 NASMFLAGS := -f elf64 -g -F dwarf -w-implicit-abs-deprecated
-LD := ld
-LDFLAGS :=
+CC        := gcc
+CFLAGS    := -O3 -Wall -Wextra -march=native
+LD        := ld
+LDFLAGS   :=
 
-TARGET := snake
-SRC := snake.asm
-OBJ := snake.o
+TARGET       := snake
+TARGET_UNOPT := snake_unopt
+TARGET_OPT   := snake_opt
+TARGET_C     := snake_ref
 
 .PHONY: all run test clean
 
-all: $(TARGET)
+all: $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C)
 
-$(OBJ): $(SRC)
-	$(NASM) $(NASMFLAGS) $< -o $@
+$(TARGET): snake.asm
+	$(NASM) $(NASMFLAGS) $< -o snake.o
+	$(LD) $(LDFLAGS) snake.o -o $@
 
-$(TARGET): $(OBJ)
-	$(LD) $(LDFLAGS) $< -o $@
-	@echo "=========================================================="
-	@echo " Snake Game built successfully! Run with: ./$(TARGET)"
-	@echo "=========================================================="
+$(TARGET_UNOPT): snake_unopt.asm
+	$(NASM) $(NASMFLAGS) $< -o snake_unopt.o
+	$(LD) $(LDFLAGS) snake_unopt.o -o $@
 
-test: $(TARGET)
-	@echo "Testing Snake Game engine, termios raw mode, and board renderer..."
-	@printf "q" | ./$(TARGET) > /dev/null
-	@echo "[+] Snake Game initialization, ANSI rendering, and clean exit verified!"
+$(TARGET_OPT): snake_opt.asm
+	$(NASM) $(NASMFLAGS) $< -o snake_opt.o
+	$(LD) $(LDFLAGS) snake_opt.o -o $@
+
+$(TARGET_C): snake_ref.c
+	$(CC) $(CFLAGS) $< -o $@
+
+test: all
+	@for bin in $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C); do \
+		printf "q" | ./$$bin >/dev/null; \
+	done
+	@echo "[+] All 3 Snake Game implementations (unopt, opt, C ref) verified!"
 
 run: $(TARGET)
-	@echo "Starting Snake Game (Use W/A/S/D to steer, Q to quit)..."
 	@./$(TARGET)
 
 clean:
-	rm -f $(OBJ) $(TARGET)
+	rm -f *.o $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C)

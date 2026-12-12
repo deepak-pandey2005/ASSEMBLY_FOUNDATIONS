@@ -82,3 +82,24 @@ Every JIT invocation measures and outputs real-time hardware CPU cycle telemetry
 # Run automated test suite
 make test
 ```
+
+
+---
+
+## 🔬 Byte-by-Byte Machine Code Emission & Variants
+
+### 1. Emitted x86-64 Opcodes (`bf_jit_opt.asm`)
+```text
+BF Op   | Emitted x86-64 Bytes              | Meaning
+--------+-----------------------------------+---------------------------------
++++ (N) | 80 03 N                           | add byte [rbx], N  (RLE coalesced)
+>>> (N) | 48 81 C3 <imm32>                  | add rbx, N         (RLE coalesced)
+[-]     | C6 03 00                          | mov byte [rbx], 0  (peephole)
+[       | 80 3B 00  0F 84 <rel32>           | cmp byte [rbx], 0; jz end_loop
+]       | 80 3B 00  0F 85 <rel32>           | cmp byte [rbx], 0; jnz start_loop
+```
+
+### 2. Side-by-Side Files
+- `bf_jit_unopt.asm`: Unoptimized bytecode interpreter (1 instruction per char, no RLE/JIT).
+- `bf_jit_opt.asm`: Native x86-64 RWX `mmap` JIT compiler with RLE coalescing + `[-]` zero-cell peephole + RDTSC telemetry.
+- `bf_jit_ref.c`: Side-by-side C reference (`gcc -O3 -march=native`).

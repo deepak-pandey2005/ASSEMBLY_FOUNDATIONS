@@ -45,3 +45,14 @@
 
 ## 2. Hands-on Code Files in this Module
 - [`inotify_watcher.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/36_inotify_file_system_watcher/inotify_watcher.asm) - Complete file system event monitoring engine in pure x86-64 assembly with zero external dependencies.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+System V AMD64 Register & Stack Frame Layout:
+  [RBP+8] Return Addr | [RBP] Saved RBP | [RBP-8..] Locals (16B aligned RSP)
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Practice kata for 36_inotify_file_system_watcher: return exit code 42 via sys_exit (60)`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

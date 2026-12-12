@@ -48,3 +48,13 @@ strlen_scas:
 ## 3. Hands-on Code Files in this Module
 - [`strlen_reverse.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/07_string_and_arrays/strlen_reverse.asm) - In-place string length calculation and string reversal.
 - [`array_sum.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/07_string_and_arrays/array_sum.asm) - Array manipulation, copy, and transformation.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+REP SCASB: scans [RDI] comparing AL for RCX bytes; DF=0 (CLD) increments RDI
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Compute strlen('Assembly') = 8 using scasb or loop`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

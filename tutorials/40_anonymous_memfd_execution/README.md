@@ -66,3 +66,14 @@
 
 ## 3. Hands-on Code Files in this Module
 - [`memfd_exec.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/40_anonymous_memfd_execution/memfd_exec.asm) - Complete x86-64 assembly implementation of anonymous memory execution with embedded handcrafted ELF payload, file sealing, process lifecycle management, and status verification.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+System V AMD64 Register & Stack Frame Layout:
+  [RBP+8] Return Addr | [RBP] Saved RBP | [RBP-8..] Locals (16B aligned RSP)
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Practice kata for 40_anonymous_memfd_execution: return exit code 42 via sys_exit (60)`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

@@ -69,3 +69,13 @@ or  rax, rdx      ; Read end timestamp
 
 ## 3. Hands-on Code Files in this Module
 - [`cpu_telemetry.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/23_cpu_telemetry_and_benchmarking/cpu_telemetry.asm) - Extracts CPU vendor string, prints it, and measures the cycle latency of 1,000,000 NOPs.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+RDTSC: EDX[31:0]=TSC[63:32], EAX[31:0]=TSC[31:0] (use RDTSCP/CPUID to serialize)
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Read RDTSC timestamp and verify non-zero`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

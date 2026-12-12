@@ -61,3 +61,13 @@ When calling functions in 64-bit Linux (both your own functions and C standard l
 ## 3. Hands-on Code Files in this Module
 - [`function_call.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/05_stack_and_functions/function_call.asm) - Calling functions with ABI parameters and return values.
 - [`stack_frame.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/05_stack_and_functions/stack_frame.asm) - Standard function prolog, local variables, and epilog.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+SysV AMD64 Args: RDI, RSI, RDX, RCX, R8, R9 | Return: RAX | 16-byte RSP alignment before CALL
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Implement System V ABI add2(rdi=20, rsi=22) -> rax=42`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

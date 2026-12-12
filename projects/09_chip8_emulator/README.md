@@ -48,3 +48,23 @@ make          # Build the standalone chip8 binary
 make test     # Load and execute built-in demonstration test ROM (renders IBM logo sprite)
 make clean    # Remove build artifacts
 ```
+
+
+---
+
+## 🔬 Byte-by-Byte Diagrams & Optimization Variants
+
+### 1. 16-Bit Big-Endian CHIP-8 Opcode Format
+```text
+Byte 0 (RAM[PC])          Byte 1 (RAM[PC+1])
++----------+----------+   +----------+----------+
+| Nibble 3 |    X     |   |    Y     |    N     |
++----------+----------+   +----------+----------+
+|<------------ 12-bit NNN address ------------->|
+           |<---------- 8-bit KK byte --------->|
+```
+
+### 2. Side-by-Side Files
+- `chip8_unopt.asm`: Baseline with 2,048 per-pixel `sys_write` calls during render.
+- `chip8_opt.asm`: AVX2 `vpxor` 2 KB framebuffer clear + branchless `cmovnz` packing + single `sys_write` frame flush.
+- `chip8_ref.c`: Side-by-side C reference (`gcc -O3 -march=native`).

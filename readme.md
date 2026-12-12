@@ -47,10 +47,16 @@ These are complete, full-scale applications written entirely in x86-64 assembly 
 | **07** | [**Memory-Mapped Persistent KV Store**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/07_mmap_key_value_store/README.md) | Disk-persistent binary table engine via `sys_open`, `sys_ftruncate`, `sys_mmap` (`MAP_SHARED`), and `sys_msync`; `set`, `get`, and `dump` | `cd projects/07_mmap_key_value_store && make test` |
 | **08** | [**Streaming JSON Lexer & Parser**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/08_json_parser/README.md) | RFC 8259-compliant zero-copy tokenization, string/integer/boolean literal parsing, object key search & AST field extraction | `cd projects/08_json_parser && make test` |
 | **09** | [**CHIP-8 Virtual Machine & CPU**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/09_chip8_emulator/README.md) | 4KB virtual RAM, 16 8-bit registers, 16-bit index & PC, 64x32 monochrome display, full opcode decoding & sprite renderer | `cd projects/09_chip8_emulator && make test` |
+| **10** | [**RFC 1035 DNS Resolver CLI**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/10_dns_client/README.md) | Raw UDP sockets (`SOCK_DGRAM`), binary DNS header & QNAME encoding, compression pointer parsing, IPv4 resolution | `cd projects/10_dns_client && make test` |
+| **11** | [**POSIX tar Archiver & Extractor**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/11_tar_archiver/README.md) | POSIX ustar 512-byte block format, octal serialization, header checksums, GNU tar interoperability | `cd projects/11_tar_archiver && make test` |
+| **12** | [**Brainfuck JIT Compiler**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/12_brainfuck_jit/README.md) | Dynamic x86-64 machine code generation (`sys_mmap` RWX), run-length coalescing, zero-cell peephole optimization, RDTSC telemetry | `cd projects/12_brainfuck_jit && make test` |
+| **13** | [**Regex/Pattern Native JIT Compiler**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/13_regex_jit_compiler/README.md) | Compiles pattern literals & wildcards into RWX `mmap` x86-64 machine code with `rel8` backpatching | `cd projects/13_regex_jit_compiler && make test` |
+| **14** | [**Persistent CRC32C WAL Storage Engine**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/14_lsm_wal_storage_engine/README.md) | Append-only `fsync`-durable WAL with hardware SSE4.2 `crc32` integrity & AVX2 reverse-scan lookup | `cd projects/14_lsm_wal_storage_engine && make test` |
+| **15** | [**RFC 6455 WebSocket AVX2 Unmasker**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/15_websocket_epoll_server/README.md) | RFC 6455 frame header parser & 32-byte/cycle `vpbroadcastd` + `vpxor` payload unmasker | `cd projects/15_websocket_epoll_server && make test` |
 
 ---
 
-## 🗺️ Step-by-Step Curriculum (30 Modules)
+## 🗺️ Step-by-Step Curriculum (46 Modules)
 
 ### Part I: Core Architecture & Assembly Language Fundamentals
 
@@ -110,6 +116,29 @@ These are complete, full-scale applications written entirely in x86-64 assembly 
 
 ---
 
+### Part V: Kernel Subsystems, Lock-Free Concurrency & Dynamic Execution
+
+| Module | Topic | Core Takeaways | Code Examples |
+|---|---|---|---|
+| **31** | [**Native Multithreading with `sys_clone`**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/31_multithreading_raw_clone/README.md) | Kernel threads, `sys_clone` (56), `CLONE_VM`, top-of-stack alignment via `mmap`, atomic coordination | [`raw_threads.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/31_multithreading_raw_clone/raw_threads.asm) |
+| **32** | [**Hardware Virtualization & Hypervisor Detection**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/32_hardware_virtualization_detection/README.md) | Hypervisor present bit (`CPUID.1:ECX[31]`), signature extraction (`0x40000000`), Intel VT-x & AMD-V | [`vm_detect.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/32_hardware_virtualization_detection/vm_detect.asm) |
+| **33** | [**Custom Heap Allocator with `sys_brk`**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/33_heap_allocator_sys_brk/README.md) | Process program break (`sys_brk` 12), chunk metadata headers, `asm_malloc`, `asm_free`, block reuse | [`heap_allocator.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/33_heap_allocator_sys_brk/heap_allocator.asm) |
+| **34** | [**Hardware Port I/O & CMOS RTC**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/34_hardware_port_io_cmos_rtc/README.md) | 16-bit PMIO port space, `IN`/`OUT`, `sys_ioperm` (173), CMOS ports `0x70`/`0x71`, BCD decoding | [`cmos_rtc.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/34_hardware_port_io_cmos_rtc/cmos_rtc.asm) |
+| **35** | [**Linux Futex Low-Latency Mutex**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/35_linux_futex_low_latency_mutex/README.md) | `sys_futex` (202), `FUTEX_WAIT`, `FUTEX_WAKE`, atomic fast-path (0 syscalls), kernel wait queue | [`futex_mutex.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/35_linux_futex_low_latency_mutex/futex_mutex.asm) |
+| **36** | [**Linux Kernel Inotify Watcher**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/36_inotify_file_system_watcher/README.md) | `sys_inotify_init1` (294), `sys_inotify_add_watch` (254), `IN_CREATE`, binary `inotify_event` parsing | [`inotify_watcher.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/36_inotify_file_system_watcher/inotify_watcher.asm) |
+| **37** | [**Hardware Performance Counters (`perf`)**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/37_kernel_hardware_performance_counters/README.md) | `sys_perf_event_open` (298), hardware CPU cycles, instructions retired, IPC, `sys_ioctl` control | [`perf_counters.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/37_kernel_hardware_performance_counters/perf_counters.asm) |
+| **38** | [**Modern Linux `io_uring` Async I/O**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/38_linux_io_uring_async_io/README.md) | `sys_io_uring_setup` (425), `sys_io_uring_enter` (426), memory-mapped SQ/CQ rings, `IORING_OP_WRITE` | [`io_uring_demo.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/38_linux_io_uring_async_io/io_uring_demo.asm) |
+| **39** | [**Lock-Free SPSC Ring Buffer**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/39_lockfree_spsc_ring_buffer/README.md) | Zero-mutex SPSC circular queue, `align 64` false-sharing prevention, x86-64 TSO ordering, `pause` | [`spsc_ring.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/39_lockfree_spsc_ring_buffer/spsc_ring.asm) |
+| **40** | [**Anonymous In-Memory Execution**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/40_anonymous_memfd_execution/README.md) | `sys_memfd_create` (319), `sys_execveat` (322) with `AT_EMPTY_PATH`, file sealing, embedded ELF | [`memfd_exec.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/40_anonymous_memfd_execution/memfd_exec.asm) |
+| **41** | [**Process Tracing & Syscall Interception**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/41_linux_ptrace_process_tracer/README.md) | `sys_ptrace` (101), `PTRACE_TRACEME`, `PTRACE_GETREGS`, `PTRACE_SINGLESTEP`, `PTRACE_SYSCALL` | [`ptrace_tracer.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/41_linux_ptrace_process_tracer/ptrace_tracer.asm) |
+| **42** | [**Hardware AES-NI & AVX2 FMA**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/42_aes_ni_and_avx2_fma/README.md) | NIST FIPS-197 `aesenc`/`aesenclast`/`aeskeygenassist` + `vfmadd231ps` | [`aes_fma_opt.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/42_aes_ni_and_avx2_fma/aes_fma_opt.asm) |
+| **43** | [**AVX-512 `ZMM` & `k1..k7` Opmasks**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/43_avx512_masking_and_zmm/README.md) | EVEX 512-bit `{k1}{z}` zero-masking with `CPUID` AVX2 fallback | [`avx512_demo_opt.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/43_avx512_masking_and_zmm/avx512_demo_opt.asm) |
+| **44** | [**Bare-Metal 64-Bit Long Mode & Paging**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/44_baremetal_long_mode_paging/README.md) | 512B MBR Real Mode -> Protected Mode -> 4-level PML4/PDPT/PD -> Long Mode | [`long_mode_boot.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/44_baremetal_long_mode_paging/long_mode_boot.asm) |
+| **45** | [**eBPF & Seccomp-BPF Bytecode**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/45_ebpf_and_seccomp_bpf/README.md) | 64-bit eBPF instruction packing & in-process eBPF VM | [`bpf_encode_opt.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/45_ebpf_and_seccomp_bpf/bpf_encode_opt.asm) |
+| **46** | [**ARM64 & RISC-V QEMU Labs**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/46_arm64_riscv_qemu_labs/README.md) | Runnable `aarch64` & `riscv64` ELF binaries verified in QEMU | [`arm64_lab.s`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/46_arm64_riscv_qemu_labs/arm64_lab.s) |
+
+---
+
 ## 📖 Reference Library & Cheat Sheets
 
 - 📑 [**Complete Instruction Reference**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/docs/reference/instructions.md): Data movement, arithmetic, logic, jumps, and block string instructions.
@@ -125,7 +154,7 @@ These are complete, full-scale applications written entirely in x86-64 assembly 
 ```text
 ASSEMBLY_FOUNDATIONS/
 ├── Makefile                               # Universal build, test, and debug runner
-├── ROADMAP.md                             # 30-Module Curriculum overview & learning progression
+├── ROADMAP.md                             # Complete curriculum overview & learning progression
 ├── readme.md                              # Main documentation hub
 ├── docs/reference/                        # Architecture & syscall encyclopedias
 ├── cheatsheets/                           # GDB & Syntax quick-reference guides

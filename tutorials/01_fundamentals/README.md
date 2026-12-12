@@ -74,3 +74,13 @@ echo $?                 # prints: 42
 ## 4. Hands-on Code Files in this Module
 - [`hello_64.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/01_fundamentals/hello_64.asm) - Standard Linux x86_64 "Hello, World!" with deep comments explaining every line.
 - [`minimal_exit.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/01_fundamentals/minimal_exit.asm) - The smallest functional ELF executable.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+ELF64 Header (64B): [0..3] 7F 45 4C 46 | [4] 02 (64-bit) | [5] 01 (LE) | [16..17] 02 00 (ET_EXEC)
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Exit with status 42 using sys_exit (60)`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

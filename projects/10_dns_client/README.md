@@ -52,3 +52,17 @@ make run
 # Clean build artifacts
 make clean
 ```
+
+
+---
+
+## 🔬 Byte-by-Byte Diagrams & Side-by-Side Files
+
+### 1. RFC 1035 DNS Header (12 Bytes, Big-Endian)
+```text
+ 0..1 (2B)   2..3 (2B)    4..5 (2B)  6..7 (2B)  8..9 (2B)  10..11 (2B)
++----------+------------+----------+----------+----------+-----------+
+| ID=0x1337| Flags=0x0100| QDCOUNT  | ANCOUNT  | NSCOUNT  | ARCOUNT   |
++----------+------------+----------+----------+----------+-----------+
+```
+- `dns_client_unopt.asm`, `dns_client_opt.asm`, `dns_client_ref.c`

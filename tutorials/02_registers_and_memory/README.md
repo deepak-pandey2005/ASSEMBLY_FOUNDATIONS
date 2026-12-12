@@ -83,3 +83,13 @@ lea rax, [rbx + rcx*8 + 32]     ; LEA computes the address itself WITHOUT derefe
 ## 4. Hands-on Code Files in this Module
 - [`addressing_modes.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/02_registers_and_memory/addressing_modes.asm) - Demonstrates every addressing mode with GDB watchpoints.
 - [`data_sections.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/02_registers_and_memory/data_sections.asm) - Working with `.data`, `.bss`, and `.rodata`.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+RAX 64-bit Slice: [63..32 upper] [31..16 EAX] [15..8 AH] [7..0 AL] -> 32-bit write zeroes [63..32]
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Zero-extend 32-bit write to 64-bit RAX (0x12345678)`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

@@ -45,3 +45,13 @@ vmovdqu [rsi], ymm2
 
 ## 3. Hands-on Code Files in this Module
 - [`avx2_vector_add.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/15_simd_avx_vectorization/avx2_vector_add.asm) - Vectorized 8-element parallel integer addition.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+YMM (256-bit): [Lane0..Lane3 (XMM)] [Lane4..Lane7 (upper 128b)] = 8 x 32-bit dwords
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Add 8 dwords in YMM0 + YMM1 with vpaddd`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

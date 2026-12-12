@@ -32,3 +32,23 @@ make test
 # Clean artifacts
 make clean
 ```
+
+
+---
+
+## 🔬 Byte-by-Byte Diagrams & Optimization Variants
+
+### 1. Base64 24-Bit → 4×6-Bit Packing Layout (`b64encode_opt.asm`)
+```text
+Input 3 Bytes:   [      b0      ][      b1      ][      b2      ]
+                  765432 10 7654  3210 76 543210
+                         |    |        |    |
+Shuffled DWORD:  [  b1  ][  b0  ][  b2  ][  b1  ]  (via AVX2 vpshufb)
+                         |              |
+Output 4 Bytes:  [b0>>2 ][(b0&3)<<4|b1>>4][(b1&F)<<2|b2>>6][b2&3F ]
+```
+
+### 2. Side-by-Side Files
+- `b64encode_unopt.asm`: Scalar 3-byte loop with 3 KB buffer.
+- `b64encode_opt.asm`: AVX2 `vpshufb` + `vpmulhuw`/`vpmullw` + branchless ASCII LUT (24 bytes → 32 chars/iter) with 48 KB I/O buffer.
+- `b64encode_ref.c`: Side-by-side C reference (`gcc -O3 -march=native`).

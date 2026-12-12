@@ -2,8 +2,8 @@
 # Universal Master Runner
 # ------------------------------------------------------------------------------
 # Supports:
-#   1. 30 Guided Tutorials & Conceptual Modules (including epoll and seccomp sandboxing)
-#   2. 5 Standalone Full-Scale Real-World Projects (each with its own Makefile)
+#   1. 41+ Guided Tutorials & Conceptual Modules (with unopt/opt/C-ref & katas)
+#   2. 12+ Standalone Full-Scale Real-World Projects (each with its own Makefile)
 # ------------------------------------------------------------------------------
 
 NASM      := nasm
@@ -88,11 +88,14 @@ PROJECT_DIRS := \
 	projects/09_chip8_emulator \
 	projects/10_dns_client \
 	projects/11_tar_archiver \
-	projects/12_brainfuck_jit
+	projects/12_brainfuck_jit \
+	projects/13_regex_jit_compiler \
+	projects/14_lsm_wal_storage_engine \
+	projects/15_websocket_epoll_server
 
 MODULE_DIRS := $(sort $(wildcard tutorials/*/))
 
-.PHONY: all clean help test test-network test-epoll test-ffi projects test-projects modules test-modules
+.PHONY: all clean help test test-network test-epoll test-ffi projects test-projects modules test-modules bench size-report
 
 all: $(PROGRAMS) projects
 	@echo "=========================================================="
@@ -122,6 +125,12 @@ projects:
 
 test-projects:
 	@projects/test_all_projects.sh
+
+bench:
+	@scripts/bench.sh
+
+size-report:
+	@scripts/size_report.sh
 
 
 # ------------------------------------------------------------------------------
@@ -531,6 +540,8 @@ help:
 	@echo "  make test         - Run full test suite verifying tutorials and projects"
 	@echo "  make test-modules - Run automated verification across all 41 tutorial modules"
 	@echo "  make test-projects- Run automated verification across all 12 standalone projects"
+	@echo "  make bench        - Run unopt vs opt vs C (-O3) performance benchmarks"
+	@echo "  make size-report  - Print ELF binary & section size breakdown"
 	@echo "  make test-epoll   - Run epoll async TCP echo test"
 	@echo "  make test-network - Run pure assembly HTTP web server test"
 	@echo "  make clean        - Remove all binaries, objects, and test outputs"

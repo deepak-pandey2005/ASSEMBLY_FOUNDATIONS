@@ -35,6 +35,9 @@ PROJECTS=(
     "10_dns_client:RFC 1035 UDP DNS Client Query Tool"
     "11_tar_archiver:POSIX ustar tar Archiver & Extractor"
     "12_brainfuck_jit:Pure Assembly Brainfuck JIT Compiler"
+    "13_regex_jit_compiler:Regex/Pattern Native x86-64 JIT Compiler"
+    "14_lsm_wal_storage_engine:Persistent CRC32C WAL Storage Engine"
+    "15_websocket_epoll_server:RFC 6455 WebSocket Frame AVX2 Unmasker"
 )
 
 TOTAL=${#PROJECTS[@]}

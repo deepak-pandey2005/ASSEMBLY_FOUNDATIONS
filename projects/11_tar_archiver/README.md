@@ -62,3 +62,17 @@ make test
 # Clean build artifacts
 make clean
 ```
+
+
+---
+
+## 🔬 Byte-by-Byte Diagrams & Side-by-Side Files
+
+### 1. POSIX `ustar` 512-Byte Header Block
+```text
+0..99 (100B) | 100..107 (8B) | 108..115 (8B) | 116..123 (8B) | 124..135 (12B)
+name[100]    | mode (octal)  | uid (octal)   | gid (octal)   | size (octal)
+136..147(12B)| 148..155 (8B) | 156 (1B)      | 257..262 (6B) | 263..511
+mtime (octal)| chksum        | typeflag('0') | "ustar"       | prefix/pad(0)
+```
+- `tar_archiver_unopt.asm`, `tar_archiver_opt.asm`, `tar_archiver_ref.c`

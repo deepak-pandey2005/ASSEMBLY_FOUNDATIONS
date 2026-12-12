@@ -1,55 +1,51 @@
-# Standalone Makefile for Memory-Mapped Key-Value Store CLI
+# Standalone Makefile for Memory-Mapped KV Store CLI (unopt + AVX2 opt + C ref)
 
-NASM := nasm
+NASM      := nasm
 NASMFLAGS := -f elf64 -g -F dwarf -w-implicit-abs-deprecated
-LD := ld
-LDFLAGS :=
+CC        := gcc
+CFLAGS    := -O3 -Wall -Wextra -march=native
+LD        := ld
+LDFLAGS   :=
 
-TARGET := mkvstore
-SRC := mkvstore.asm
-OBJ := mkvstore.o
+TARGET       := mkvstore
+TARGET_UNOPT := mkvstore_unopt
+TARGET_OPT   := mkvstore_opt
+TARGET_C     := mkvstore_ref
 
 .PHONY: all run test clean
 
-all: $(TARGET)
+all: $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C)
 
-$(OBJ): $(SRC)
-	$(NASM) $(NASMFLAGS) $< -o $@
+$(TARGET): mkvstore.asm
+	$(NASM) $(NASMFLAGS) $< -o mkvstore.o
+	$(LD) $(LDFLAGS) mkvstore.o -o $@
 
-$(TARGET): $(OBJ)
-	$(LD) $(LDFLAGS) $< -o $@
-	@echo "=========================================================="
-	@echo " MKVStore built! Run with: ./$(TARGET)"
-	@echo "=========================================================="
+$(TARGET_UNOPT): mkvstore_unopt.asm
+	$(NASM) $(NASMFLAGS) $< -o mkvstore_unopt.o
+	$(LD) $(LDFLAGS) mkvstore_unopt.o -o $@
 
-test: $(TARGET)
-	@rm -f data.mkv
-	@echo "[*] Step 1: Setting key 'user' => 'root'..."
-	@./$(TARGET) set user root
-	@echo "[*] Step 2: Setting key 'port' => '8080'..."
-	@./$(TARGET) set port 8080
-	@echo "[*] Step 3: Getting key 'user'..."
-	@VAL=$$(./$(TARGET) get user); \
-	if [ "$$VAL" = "root" ]; then \
-		echo "[+] Key 'user' retrieved successfully: $$VAL"; \
-	else \
-		echo "[-] Expected 'root', got '$$VAL'"; \
-		exit 1; \
-	fi
-	@echo "[*] Step 4: Overwriting key 'port' => '9090'..."
-	@./$(TARGET) set port 9090
-	@VAL2=$$(./$(TARGET) get port); \
-	if [ "$$VAL2" = "9090" ]; then \
-		echo "[+] Key 'port' overwrite verified: $$VAL2"; \
-	else \
-		echo "[-] Expected '9090', got '$$VAL2'"; \
-		exit 1; \
-	fi
-	@echo "[*] Step 5: Dumping database contents..."
-	@./$(TARGET) dump
-	@echo "[+] Standalone Project 07 (mkvstore) Test PASSED!"
+$(TARGET_OPT): mkvstore_opt.asm
+	$(NASM) $(NASMFLAGS) $< -o mkvstore_opt.o
+	$(LD) $(LDFLAGS) mkvstore_opt.o -o $@
+
+$(TARGET_C): mkvstore_ref.c
+	$(CC) $(CFLAGS) $< -o $@
+
+test: all
+	@for bin in $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C); do \
+		rm -f data.mkv; \
+		./$$bin set user root >/dev/null; \
+		./$$bin set port 8080 >/dev/null; \
+		VAL=$$(./$$bin get user); \
+		if [ "$$VAL" != "root" ]; then echo "[-] $$bin get user failed: $$VAL"; exit 1; fi; \
+		./$$bin set port 9090 >/dev/null; \
+		VAL2=$$(./$$bin get port); \
+		if [ "$$VAL2" != "9090" ]; then echo "[-] $$bin overwrite failed: $$VAL2"; exit 1; fi; \
+		./$$bin dump >/dev/null; \
+	done
+	@echo "[+] All 3 mkvstore implementations (unopt, AVX2 opt, C ref) PASSED!"
 
 run: test
 
 clean:
-	rm -f $(OBJ) $(TARGET) data.mkv
+	rm -f *.o $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C) data.mkv

@@ -6,3 +6,5 @@ obj/
 *.ppm
 *.wav
 *.mkv
+*.wal
+*.core

@@ -4,7 +4,7 @@ Welcome to **Assembly Foundations**! This roadmap bridges high-level software en
 
 ---
 
-## 🗺️ Complete 30-Module Curriculum Matrix
+## 🗺️ Complete 46-Module Curriculum Matrix
 
 ### Part I: Core Architecture & Assembly Language Fundamentals
 
@@ -72,6 +72,11 @@ Welcome to **Assembly Foundations**! This roadmap bridges high-level software en
 | **39** | [Lock-Free SPSC Ring Buffer Concurrency](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/39_lockfree_spsc_ring_buffer/README.md) | Lock-Free Concurrency | Zero-mutex SPSC circular queue, `align 64` false sharing prevention, x86-64 TSO memory ordering, `pause` hint | [`spsc_ring.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/39_lockfree_spsc_ring_buffer/spsc_ring.asm) |
 | **40** | [Anonymous In-Memory Execution](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/40_anonymous_memfd_execution/README.md) | Linux Kernel Internals | `sys_memfd_create` (319), `sys_execveat` (322) with `AT_EMPTY_PATH`, file sealing, handcrafted embedded 64-bit ELF | [`memfd_exec.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/40_anonymous_memfd_execution/memfd_exec.asm) |
 | **41** | [Linux Process Tracing & Syscall Interception](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/41_linux_ptrace_process_tracer/README.md) | Debugging Subsystems | `sys_ptrace` (101), `PTRACE_TRACEME`, `PTRACE_GETREGS`, `PTRACE_SINGLESTEP`, `PTRACE_SYSCALL`, hardware register inspection | [`ptrace_tracer.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/41_linux_ptrace_process_tracer/ptrace_tracer.asm) |
+| **42** | [Hardware AES-NI & AVX2 FMA](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/42_aes_ni_and_avx2_fma/README.md) | Hardware Crypto & SIMD | NIST FIPS-197 `aesenc`/`aesenclast`/`aeskeygenassist`, `vfmadd231ps` | [`aes_fma_opt.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/42_aes_ni_and_avx2_fma/aes_fma_opt.asm) |
+| **43** | [AVX-512 `ZMM` & `k1..k7` Opmasks](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/43_avx512_masking_and_zmm/README.md) | EVEX 512-Bit SIMD | `vpaddd zmm0 {k1}{z}`, `kmovw`, runtime `CPUID` AVX2 fallback | [`avx512_demo_opt.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/43_avx512_masking_and_zmm/avx512_demo_opt.asm) |
+| **44** | [Bare-Metal 64-Bit Long Mode & Paging](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/44_baremetal_long_mode_paging/README.md) | Bare-Metal Kernel | 512B MBR Real Mode -> Protected Mode -> 4-level PML4/PDPT/PD -> Long Mode | [`long_mode_boot.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/44_baremetal_long_mode_paging/long_mode_boot.asm) |
+| **45** | [eBPF & Seccomp-BPF Bytecode](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/45_ebpf_and_seccomp_bpf/README.md) | Kernel Bytecode VMs | 64-bit eBPF instruction packing & in-process eBPF VM | [`bpf_encode_opt.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/45_ebpf_and_seccomp_bpf/bpf_encode_opt.asm) |
+| **46** | [ARM64 & RISC-V QEMU Labs](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/46_arm64_riscv_qemu_labs/README.md) | Cross-Architecture | Runnable `aarch64` & `riscv64` ELF binaries verified in QEMU | [`arm64_lab.s`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/46_arm64_riscv_qemu_labs/arm64_lab.s) |
 
 ---
 
@@ -91,6 +96,9 @@ Welcome to **Assembly Foundations**! This roadmap bridges high-level software en
 | **10** | [RFC 1035 DNS Resolver](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/10_dns_client/README.md) | Internet Protocols | Raw UDP sockets (`SOCK_DGRAM`), binary DNS header/QNAME encoding, compression pointer parsing, IPv4 address resolution |
 | **11** | [POSIX tar Archiver & Extractor](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/11_tar_archiver/README.md) | Archive Systems | POSIX ustar 512-byte block format, header checksum calculation, octal serialization, GNU tar interoperability |
 | **12** | [Brainfuck JIT Compiler](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/12_brainfuck_jit/README.md) | JIT Compilers & Virtual Machines | Dynamic x86-64 machine code generation, run-length coalescing, zero-cell peephole optimization, RDTSC telemetry |
+| **13** | [Regex/Pattern Native JIT Compiler](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/13_regex_jit_compiler/README.md) | JIT Compilers | Compiles literals & `.` wildcards into RWX `mmap` x86-64 machine code with `rel8` backpatching |
+| **14** | [Persistent CRC32C WAL Storage Engine](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/14_lsm_wal_storage_engine/README.md) | Storage Internals | Append-only `fsync` WAL with hardware SSE4.2 `crc32` & AVX2 reverse-scan |
+| **15** | [RFC 6455 WebSocket AVX2 Unmasker](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/15_websocket_epoll_server/README.md) | Network Protocols | RFC 6455 frame header parser & 32-byte/cycle `vpbroadcastd` + `vpxor` unmasking |
 
 ---
 

@@ -32,3 +32,32 @@ make          # Build the standalone sha256 binary
 make test     # Test against standard NIST test vector ("abc") and custom input
 make clean    # Remove build artifacts
 ```
+
+
+---
+
+## 🔬 Byte-by-Byte Diagrams & Optimization Variants
+
+### 1. FIPS 180-4 64-Byte Block & Padding Layout
+```text
+Offset:  0 .. L-1       L       L+1 .. 55 (mod 64)      56 .. 63 (mod 64)
+       +--------------+------+-----------------------+-----------------------+
+Block: | Message (L B)| 0x80 |   0x00 ... 0x00       | 64-bit BE BitLen (L*8)|
+       +--------------+------+-----------------------+-----------------------+
+```
+
+### 2. Intel SHA-NI Hardware Register Mapping (`sha256_shani.asm`)
+```text
+Bit:    127 .. 96   95 .. 64    63 .. 32    31 .. 0
+       +-----------+-----------+-----------+-----------+
+STATE0 |     A     |     B     |     E     |     F     |  (xmm1)
+       +-----------+-----------+-----------+-----------+
+STATE1 |     C     |     D     |     G     |     H     |  (xmm2)
+       +-----------+-----------+-----------+-----------+
+```
+
+### 3. Side-by-Side Files
+- `sha256_unopt.asm`: Baseline scalar SHA-256 loop.
+- `sha256_opt.asm`: AVX2 `vpshufb` endian-swap + BMI2 `rorx` + 8-round sliding-window unroll (zero register swaps).
+- `sha256_shani.asm`: Hardware SHA-NI (`sha256rnds2`, `sha256msg1`, `sha256msg2`), verified via `qemu-x86_64 -cpu max`.
+- `sha256_ref.c`: Side-by-side C reference (`gcc -O3 -march=native`).

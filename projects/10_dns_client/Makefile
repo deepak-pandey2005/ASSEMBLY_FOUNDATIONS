@@ -1,36 +1,45 @@
-# Standalone Makefile for RFC 1035 DNS Client CLI Tool
+# Standalone Makefile for RFC 1035 DNS Client CLI Tool (unopt + opt + C ref)
 
-NASM := nasm
+NASM      := nasm
 NASMFLAGS := -f elf64 -g -F dwarf -w-implicit-abs-deprecated
-LD := ld
-LDFLAGS :=
+CC        := gcc
+CFLAGS    := -O3 -Wall -Wextra -march=native
+LD        := ld
+LDFLAGS   :=
 
-TARGET := dns_client
-SRC := dns_client.asm
-OBJ := dns_client.o
+TARGET       := dns_client
+TARGET_UNOPT := dns_client_unopt
+TARGET_OPT   := dns_client_opt
+TARGET_C     := dns_client_ref
 
 .PHONY: all run test clean
 
-all: $(TARGET)
+all: $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C)
 
-$(OBJ): $(SRC)
-	$(NASM) $(NASMFLAGS) $< -o $@
+$(TARGET): dns_client.asm
+	$(NASM) $(NASMFLAGS) $< -o dns_client.o
+	$(LD) $(LDFLAGS) dns_client.o -o $@
 
-$(TARGET): $(OBJ)
-	$(LD) $(LDFLAGS) $< -o $@
-	@echo "=========================================================="
-	@echo " RFC 1035 DNS Client built! Run with: ./$(TARGET) [domain]"
-	@echo "=========================================================="
+$(TARGET_UNOPT): dns_client_unopt.asm
+	$(NASM) $(NASMFLAGS) $< -o dns_client_unopt.o
+	$(LD) $(LDFLAGS) dns_client_unopt.o -o $@
 
-test: $(TARGET)
-	@echo "Testing DNS Resolution for google.com..."
-	@OUT=$$(./$(TARGET) google.com); \
-	echo "$$OUT"; \
-	echo "$$OUT" | grep -q "RFC 1035 DNS Client resolution verified successfully!" || exit 1; \
-	echo "[+] Standalone Project 10 (RFC 1035 DNS Client) Test PASSED!"
+$(TARGET_OPT): dns_client_opt.asm
+	$(NASM) $(NASMFLAGS) $< -o dns_client_opt.o
+	$(LD) $(LDFLAGS) dns_client_opt.o -o $@
+
+$(TARGET_C): dns_client_ref.c
+	$(CC) $(CFLAGS) $< -o $@
+
+test: all
+	@for bin in $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C); do \
+		OUT=$$(./$$bin google.com); \
+		echo "$$OUT" | grep -q "RFC 1035 DNS Client resolution verified successfully!" || (echo "[-] $$bin failed"; exit 1); \
+	done
+	@echo "[+] All 3 RFC 1035 DNS Client implementations (unopt, opt, C ref) PASSED!"
 
 run: $(TARGET)
 	./$(TARGET) google.com
 
 clean:
-	rm -f $(OBJ) $(TARGET)
+	rm -f *.o $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C)

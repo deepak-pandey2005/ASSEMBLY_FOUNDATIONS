@@ -1,50 +1,56 @@
-# Standalone Makefile for WAV Audio Generator
+# Standalone Makefile for 16-bit Stereo WAV Synthesizer (unopt + opt + C ref)
 
-NASM := nasm
+NASM      := nasm
 NASMFLAGS := -f elf64 -g -F dwarf -w-implicit-abs-deprecated
-LD := ld
-LDFLAGS :=
+CC        := gcc
+CFLAGS    := -O3 -Wall -Wextra -march=native
+LD        := ld
+LDFLAGS   :=
 
-TARGET := synth
-SRC := synth.asm
-OBJ := synth.o
+TARGET       := synth
+TARGET_UNOPT := synth_unopt
+TARGET_OPT   := synth_opt
+TARGET_C     := synth_ref
 
-.PHONY: all run test clean
+.PHONY: all run test bench clean
 
-all: $(TARGET)
+all: $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C)
 
-$(OBJ): $(SRC)
-	$(NASM) $(NASMFLAGS) $< -o $@
+$(TARGET): synth.asm
+	$(NASM) $(NASMFLAGS) $< -o synth.o
+	$(LD) $(LDFLAGS) synth.o -o $@
 
-$(TARGET): $(OBJ)
-	$(LD) $(LDFLAGS) $< -o $@
-	@echo "=========================================================="
-	@echo " Synth built successfully! Run with: ./$(TARGET)"
-	@echo "=========================================================="
+$(TARGET_UNOPT): synth_unopt.asm
+	$(NASM) $(NASMFLAGS) $< -o synth_unopt.o
+	$(LD) $(LDFLAGS) synth_unopt.o -o $@
 
-test: $(TARGET)
-	@echo "Generating 44.1kHz 16-bit Stereo WAV audio..."
-	@rm -f output.wav
-	@./$(TARGET)
-	@if [ ! -f output.wav ]; then echo "[-] Error: output.wav was not created!" && exit 1; fi
-	@SIZE=$$(stat -c%s output.wav); \
-	if [ "$$SIZE" -eq 352844 ]; then \
-		echo "[+] File size verified: $$SIZE bytes (44-byte RIFF header + 88,200 4-byte frames)"; \
-	else \
-		echo "[-] Unexpected file size: $$SIZE bytes (expected 352844)"; \
-		exit 1; \
-	fi
-	@MAGIC=$$(head -c 4 output.wav); \
-	if [ "$$MAGIC" = "RIFF" ]; then \
-		echo "[+] Valid RIFF container header confirmed!"; \
-	else \
-		echo "[-] Invalid header: $$MAGIC"; \
-		exit 1; \
-	fi
-	@echo "[+] Standalone Project 03 (WAV Audio Generator) Test PASSED!"
+$(TARGET_OPT): synth_opt.asm
+	$(NASM) $(NASMFLAGS) $< -o synth_opt.o
+	$(LD) $(LDFLAGS) synth_opt.o -o $@
+
+$(TARGET_C): synth_ref.c
+	$(CC) $(CFLAGS) $< -o $@
+
+test: all
+	@for bin in $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C); do \
+		rm -f output.wav; \
+		./$$bin >/dev/null; \
+		SIZE=$$(stat -c%s output.wav); \
+		if [ "$$SIZE" -ne 352844 ]; then echo "[-] $$bin bad size: $$SIZE"; exit 1; fi; \
+		head -c 4 output.wav | grep -q "RIFF" || (echo "[-] $$bin invalid RIFF"; exit 1); \
+	done
+	@echo "[+] All 3 WAV Synthesizer implementations (unopt, opt, C ref) verified (352,844 bytes)!"
+
+bench: all
+	@for bin in $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C); do \
+		t0=$$(date +%s%N); \
+		for i in $$(seq 1 20); do ./$$bin >/dev/null; done; \
+		t1=$$(date +%s%N); \
+		ms=$$(( (t1 - t0) / 1000000 )); \
+		printf "  %-18s 20 runs = %5d ms\n" "$$bin" "$$ms"; \
+	done
 
 run: test
-	@echo "[*] output.wav is ready for playback with aplay or any audio player."
 
 clean:
-	rm -f $(OBJ) $(TARGET) output.wav
+	rm -f *.o $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C) output.wav

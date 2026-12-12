@@ -46,3 +46,13 @@ In `<fcntl.h>`:
 ## 3. Hands-on Code Files in this Module
 - [`user_input.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/06_system_calls/user_input.asm) - Reads input from keyboard (`sys_read`) and echos it back.
 - [`cat_file.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/06_system_calls/cat_file.asm) - Opens a text file on disk, reads contents into a buffer, and outputs to stdout.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+Syscall ABI: RAX=nr | RDI=arg1, RSI=arg2, RDX=arg3, R10=arg4, R8=arg5, R9=arg6
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Write 3 bytes 'OK\n' to stdout (fd=1) via sys_write (1)`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

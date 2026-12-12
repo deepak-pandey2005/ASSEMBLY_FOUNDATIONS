@@ -33,3 +33,35 @@ make run
 # Clean output
 make clean
 ```
+
+
+---
+
+## 🔬 Byte-by-Byte Diagrams & Optimization Variants
+
+### 1. Output PPM (P6) Binary File Layout (`307,215` bytes)
+```text
+Offset   0..14 (15 B)              Offset 15..307214 (307,200 B = 320 * 320 * 3)
++---------------------------------+----+----+----+----+----+----+-----+
+| "P6\n320 320\n255\n"            | R0 | G0 | B0 | R1 | G1 | B1 | ... |
++---------------------------------+----+----+----+----+----+----+-----+
+                                    ^    ^    ^
+                                    |    |    +-- Blue  (0..255)
+                                    |    +------- Green (0..255)
+                                    +------------ Red   (0..255)
+```
+
+### 2. AVX2 256-Bit `YMM` 8-Pixel SIMD Lane Map (`raytrace_opt.asm`)
+```text
+Bit   0..31    32..63   64..95   96..127  128..159 160..191 192..223 224..255
+     +--------+--------+--------+--------+--------+--------+--------+--------+
+YMM  | Lane 0 | Lane 1 | Lane 2 | Lane 3 | Lane 4 | Lane 5 | Lane 6 | Lane 7 |
+     |  x+0   |  x+1   |  x+2   |  x+3   |  x+4   |  x+5   |  x+6   |  x+7   |
+     +--------+--------+--------+--------+--------+--------+--------+--------+
+```
+
+### 3. Side-by-Side Files
+- `raytrace_unopt.asm`: Scalar pixel-by-pixel baseline (`imul` + conditional branches + 2 `sys_write` calls).
+- `raytrace_opt.asm`: AVX2 8-pixel-wide vectorized math (`vpmulld`, `vpcmpgtd`, `vpmaxsd`/`vpminsd`), fast 24-byte background fill, single contiguous `sys_write`.
+- `raytrace_ref.c`: Side-by-side C reference compiled with `gcc -O3 -march=native`.
+- Run `make test` to verify **bit-exact** output across all three, and `make bench` to benchmark.

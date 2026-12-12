@@ -37,3 +37,28 @@ curl http://127.0.0.1:8080/unknown
 # Clean binaries
 make clean
 ```
+
+
+---
+
+## 🔬 Byte-by-Byte Diagrams & Optimization Variants
+
+### 1. Linux x86-64 `struct sockaddr_in` (16 B) & `struct epoll_event` (12 B, packed)
+```text
+sockaddr_in:
+  0..1 (2B)    2..3 (2B)      4..7 (4B)          8..15 (8B)
++------------+--------------+------------------+--------------------+
+| AF_INET(2) | htons(8080)  | INADDR_ANY (0)   | sin_zero (0)       |
++------------+--------------+------------------+--------------------+
+
+epoll_event (packed on x86-64):
+  0..3 (4B)          4..11 (8B)
++------------------+----------------------------------------+
+| events (EPOLLIN) | data.u64 (socket file descriptor)      |
++------------------+----------------------------------------+
+```
+
+### 2. Side-by-Side Files
+- `server_daemon_unopt.asm`: Single-threaded blocking `accept` loop.
+- `server_daemon_opt.asm`: Non-blocking `SOCK_NONBLOCK` + `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_wait`, `accept4`) + 8-byte prefix route matching.
+- `server_daemon_ref.c`: Side-by-side C `epoll` reference (`gcc -O3 -march=native`).

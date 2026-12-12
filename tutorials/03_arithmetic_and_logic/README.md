@@ -54,3 +54,13 @@ Unlike addition, which works symmetrically, multiplication and division use spec
 ## 3. Hands-on Code Files in this Module
 - [`arithmetic.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/03_arithmetic_and_logic/arithmetic.asm) - Add, sub, mul, div, remainder, and carry flags.
 - [`bitwise.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/03_arithmetic_and_logic/bitwise.asm) - Bit shifts, masking, bit extraction, and parity.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+RFLAGS: [Bit 0 CF] [Bit 2 PF] [Bit 6 ZF] [Bit 7 SF] [Bit 11 OF]
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Compute (15 * 3) - 3 = 42 using IMUL and SUB`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.

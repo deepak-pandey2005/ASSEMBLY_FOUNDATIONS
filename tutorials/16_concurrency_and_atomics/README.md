@@ -51,3 +51,13 @@ spinlock_release:
 
 ## 3. Hands-on Code Files in this Module
 - [`atomic_spinlock.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/16_concurrency_and_atomics/atomic_spinlock.asm) - Atomic spinlock acquire/release and lock-free CAS counter.
+
+---
+
+## 🔬 Byte-by-Byte Diagram & Guided Kata
+
+```text
+Cache Line (64B): LOCK prefix asserts MESI exclusive ownership before RMW
+```
+
+- **Guided Kata:** Edit [`kata.asm`](kata.asm) (`Atomic increment counter from 41 to 42 with LOCK XADD`), compare with [`kata_solution.asm`](kata_solution.asm) & [`ref.c`](ref.c), and verify with `bash kata_test.sh`.
