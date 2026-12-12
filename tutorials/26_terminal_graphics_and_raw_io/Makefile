@@ -5,12 +5,13 @@ LD ?= ld
 LDFLAGS ?=
 
 TARGET := ansi_canvas
+TARGET_OPT := ansi_canvas_opt
 SRC := ansi_canvas.asm
 OBJ := ansi_canvas.o
 
 .PHONY: all run test clean
 
-all: $(TARGET)
+all: $(TARGET) $(TARGET_OPT)
 
 $(OBJ): $(SRC)
 	$(NASM) $(NASMFLAGS) $< -o $@
@@ -18,13 +19,20 @@ $(OBJ): $(SRC)
 $(TARGET): $(OBJ)
 	$(LD) $(LDFLAGS) $< -o $@
 
+ansi_canvas_opt.o: ansi_canvas_opt.asm
+	$(NASM) $(NASMFLAGS) $< -o $@
+
+$(TARGET_OPT): ansi_canvas_opt.o
+	$(LD) $(LDFLAGS) $< -o $@
+
 run: $(TARGET)
 	./$(TARGET)
 
-test: $(TARGET)
+test: all
 	@echo "=== Testing Module: 26_terminal_graphics_and_raw_io ==="
 	@./ansi_canvas >/dev/null && echo '[+] ansi_canvas executed successfully!'
+	@./ansi_canvas_opt >/dev/null && echo '[+] ansi_canvas_opt executed successfully!'
 	@echo "[+] Module 26_terminal_graphics_and_raw_io test passed!"
 
 clean:
-	rm -f $(OBJ) $(TARGET)
+	rm -f $(OBJ) ansi_canvas_opt.o $(TARGET) $(TARGET_OPT)

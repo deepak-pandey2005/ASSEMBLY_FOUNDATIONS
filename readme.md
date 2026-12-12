@@ -144,6 +144,7 @@ These are complete, full-scale applications written entirely in x86-64 assembly 
 - 📑 [**Complete Instruction Reference**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/docs/reference/instructions.md): Data movement, arithmetic, logic, jumps, and block string instructions.
 - ⚡ [**x86-64 Architecture & Register Reference**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/docs/reference/registers.md): Subregister bit slices, scratch vs callee-saved registers, RFLAGS bits.
 - 🐧 [**Linux Syscall Reference (64-bit vs 32-bit)**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/docs/reference/syscalls.md): Syscall numbers, register arguments, error code conventions.
+- 🚀 [**SIMD, AES-NI, SHA-NI & AVX-512 Reference**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/docs/reference/simd.md): `XMM`/`YMM`/`ZMM` register layout, instruction cheat sheet, and `CPUID` feature bitmasks.
 - 🐞 [**GDB Assembly Cheat Sheet**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/cheatsheets/gdb_assembly.md): Instruction stepping, watchpoints, register modification, memory examination.
 - 🔄 [**NASM vs GAS Rosetta Stone**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/cheatsheets/nasm_vs_gas.md): Intel vs AT&T syntax cross-reference.
 
