@@ -4,7 +4,7 @@ CC        ?= gcc
 CFLAGS    ?= -O3 -Wall -Wextra -march=native
 LD        ?= ld
 
-.PHONY: all test clean
+.PHONY: all test bench clean
 all: regex_jit_unopt regex_jit_opt regex_jit_ref
 
 regex_jit_unopt: regex_jit_unopt.asm
@@ -28,3 +28,11 @@ test: all
 
 clean:
 	rm -f *.o regex_jit_unopt regex_jit_opt regex_jit_ref
+
+bench: all
+	@for bin in regex_jit_unopt regex_jit_opt regex_jit_ref; do \
+		t0=$$(date +%s%N); \
+		for i in $$(seq 1 50); do ./$$bin "A..embly" "Assembly" >/dev/null; done; \
+		t1=$$(date +%s%N); \
+		printf "  %-18s 50 runs = %5d ms\n" "$$bin" "$$(( (t1 - t0) / 1000000 ))"; \
+	done

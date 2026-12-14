@@ -12,7 +12,7 @@ TARGET_UNOPT := mkvstore_unopt
 TARGET_OPT   := mkvstore_opt
 TARGET_C     := mkvstore_ref
 
-.PHONY: all run test clean
+.PHONY: all run test bench clean
 
 all: $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C)
 
@@ -46,6 +46,16 @@ test: all
 	@echo "[+] All 3 mkvstore implementations (unopt, AVX2 opt, C ref) PASSED!"
 
 run: test
+
+bench: all
+	@for bin in $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C); do \
+		rm -f data.mkv; ./$$bin set bench_k bench_v >/dev/null; \
+		t0=$$(date +%s%N); \
+		for i in $$(seq 1 30); do ./$$bin get bench_k >/dev/null; done; \
+		t1=$$(date +%s%N); \
+		printf "  %-18s 30 gets = %5d ms\n" "$$bin" "$$(( (t1 - t0) / 1000000 ))"; \
+	done
+	@rm -f data.mkv
 
 clean:
 	rm -f *.o $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C) data.mkv

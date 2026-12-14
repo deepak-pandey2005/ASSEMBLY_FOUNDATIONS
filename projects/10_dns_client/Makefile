@@ -12,7 +12,7 @@ TARGET_UNOPT := dns_client_unopt
 TARGET_OPT   := dns_client_opt
 TARGET_C     := dns_client_ref
 
-.PHONY: all run test clean
+.PHONY: all run test bench clean
 
 all: $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C)
 
@@ -40,6 +40,14 @@ test: all
 
 run: $(TARGET)
 	./$(TARGET) google.com
+
+bench: all
+	@for bin in $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C); do \
+		t0=$$(date +%s%N); \
+		for i in $$(seq 1 10); do ./$$bin google.com >/dev/null; done; \
+		t1=$$(date +%s%N); \
+		printf "  %-18s 10 queries = %5d ms\n" "$$bin" "$$(( (t1 - t0) / 1000000 ))"; \
+	done
 
 clean:
 	rm -f *.o $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C)

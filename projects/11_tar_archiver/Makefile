@@ -12,7 +12,7 @@ TARGET_UNOPT := asm_tar_unopt
 TARGET_OPT   := asm_tar_opt
 TARGET_C     := asm_tar_ref
 
-.PHONY: all run test clean
+.PHONY: all run test bench clean
 
 all: $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C)
 
@@ -48,6 +48,16 @@ test: all
 	@echo "[+] All 3 tar archiver implementations (unopt, opt, C ref) PASSED!"
 
 run: test
+
+bench: all
+	@dd if=/dev/urandom of=bench_blob.bin bs=1024 count=256 status=none
+	@for bin in $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C); do \
+		t0=$$(date +%s%N); \
+		for i in $$(seq 1 10); do ./$$bin create test_bundle.tar bench_blob.bin >/dev/null; done; \
+		t1=$$(date +%s%N); \
+		printf "  %-18s 10 x 256KB = %5d ms\n" "$$bin" "$$(( (t1 - t0) / 1000000 ))"; \
+	done
+	@rm -f bench_blob.bin test_bundle.tar
 
 clean:
 	rm -f *.o $(TARGET) $(TARGET_UNOPT) $(TARGET_OPT) $(TARGET_C) test_bundle.tar file_alpha.txt file_beta.txt

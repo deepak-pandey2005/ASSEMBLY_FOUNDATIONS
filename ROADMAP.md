@@ -4,7 +4,7 @@ Welcome to **Assembly Foundations**! This roadmap bridges high-level software en
 
 ---
 
-## 🗺️ Complete 46-Module Curriculum Matrix
+## 🗺️ Complete 52-Module Curriculum Matrix
 
 ### Part I: Core Architecture & Assembly Language Fundamentals
 
@@ -77,6 +77,12 @@ Welcome to **Assembly Foundations**! This roadmap bridges high-level software en
 | **44** | [Bare-Metal 64-Bit Long Mode & Paging](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/44_baremetal_long_mode_paging/README.md) | Bare-Metal Kernel | 512B MBR Real Mode -> Protected Mode -> 4-level PML4/PDPT/PD -> Long Mode | [`long_mode_boot.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/44_baremetal_long_mode_paging/long_mode_boot.asm) |
 | **45** | [eBPF & Seccomp-BPF Bytecode](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/45_ebpf_and_seccomp_bpf/README.md) | Kernel Bytecode VMs | 64-bit eBPF instruction packing & in-process eBPF VM | [`bpf_encode_opt.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/45_ebpf_and_seccomp_bpf/bpf_encode_opt.asm) |
 | **46** | [ARM64 & RISC-V QEMU Labs](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/46_arm64_riscv_qemu_labs/README.md) | Cross-Architecture | Runnable `aarch64` & `riscv64` ELF binaries verified in QEMU | [`arm64_lab.s`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/46_arm64_riscv_qemu_labs/arm64_lab.s) |
+| **47** | [ChaCha20 Stream Cipher](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/47_chacha20_poly1305_aead/README.md) | Stream Cryptography | 20-round RFC 8439 ChaCha20 scalar vs. 4-column SIMD | [`chacha20_opt.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/47_chacha20_poly1305_aead/chacha20_opt.asm) |
+| **48** | [ARM64 & RISC-V Base64](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/48_arm64_riscv_sha256_base64/README.md) | Cross-Arch Encoding | Runnable `aarch64` & `riscv64` Base64 encoders in QEMU | [`arm64_base64.s`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/48_arm64_riscv_sha256_base64/arm64_base64.s) |
+| **49** | [64-Bit Kernel Shell & Scheduler](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/49_kernel64_shell_scheduler/README.md) | Bare-Metal Kernel | QEMU Long-Mode kernel with PIT, UART & context-switch scheduler | [`kernel64_shell.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/49_kernel64_shell_scheduler/kernel64_shell.asm) |
+| **50** | [UEFI 64-Bit PE32+ Bootloader](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/50_uefi_pe32plus_bootloader/README.md) | UEFI Firmware | Handcrafted PE32+ (`0x020B`) `BOOTX64.EFI` in pure NASM | [`bootx64.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/50_uefi_pe32plus_bootloader/bootx64.asm) |
+| **51** | [Mini-Strace (`ptrace`)](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/51_ptrace_strace_seccomp/README.md) | Kernel Tracing | `PTRACE_SYSCALL` + `PTRACE_GETREGS` syscall interceptor | [`mini_strace_opt.asm`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/51_ptrace_strace_seccomp/mini_strace_opt.asm) |
+| **52** | [ARM64 NEON & RISC-V SHA-256](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/52_arm64_neon_riscv_sha256/README.md) | Cross-Arch SIMD/Crypto | AArch64 NEON `v0.4s` & RV64I SHA-256 verified in QEMU | [`arm64_neon_add.s`](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/tutorials/52_arm64_neon_riscv_sha256/arm64_neon_add.s) |
 
 ---
 
@@ -99,6 +105,17 @@ Welcome to **Assembly Foundations**! This roadmap bridges high-level software en
 | **13** | [Regex/Pattern Native JIT Compiler](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/13_regex_jit_compiler/README.md) | JIT Compilers | Compiles literals & `.` wildcards into RWX `mmap` x86-64 machine code with `rel8` backpatching |
 | **14** | [Persistent CRC32C WAL Storage Engine](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/14_lsm_wal_storage_engine/README.md) | Storage Internals | Append-only `fsync` WAL with hardware SSE4.2 `crc32` & AVX2 reverse-scan |
 | **15** | [RFC 6455 WebSocket AVX2 Unmasker](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/15_websocket_epoll_server/README.md) | Network Protocols | RFC 6455 frame header parser & 32-byte/cycle `vpbroadcastd` + `vpxor` unmasking |
+| **16** | [Custom Mini ELF64 Loader](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/16_mini_elf_loader/README.md) | Binary Loaders | Parses `Elf64_Ehdr`/`Elf64_Phdr`, maps `PT_LOAD` via `sys_mmap`, invokes `e_entry` |
+| **17** | [High-Throughput `io_uring` / `epoll` Server](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/17_io_uring_echo_server/README.md) | Async Networking | Probes `sys_io_uring_setup` (425) with non-blocking `epoll` fallback TCP echo |
+| **18** | [Multi-Core `SO_REUSEPORT` ChaCha20 Server](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/18_multicore_chacha_server/README.md) | Multi-Core Crypto Net | Raw `sys_clone` worker threads + `SO_REUSEPORT` `epoll` + SIMD ChaCha20 cipher |
+| **19** | [Dynamic ELF64 `.so` Linker](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/19_dyn_elf_linker/README.md) | Dynamic Linkers | Loads `libguest.so`, parses `DT_SYMTAB`/`DT_STRTAB`, resolves & invokes symbol |
+| **20** | [Expression-to-x86-64 Native JIT](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/20_expr_jit_compiler/README.md) | JIT Compilers | Compiles RPN/AST arithmetic tokens into `RWX` `mmap` x86-64 machine code |
+| **21** | [x86-64 Encoder & ModR/M Decoder](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/21_x86_encoder_disasm/README.md) | Machine Code Codec | Encodes `REX.W + Opcode + ModR/M`, executes it, and decodes `mod/reg/rm` |
+| **22** | [WebAssembly (`\0asm`) Stack VM](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/22_wasm_bytecode_vm/README.md) | Virtual Machines | Validates `\0asm` v1 header and executes `i32.const`/`add`/`mul` bytecode |
+| **23** | [Pure Assembly HMAC-SHA256](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/23_chacha20_poly1305_hmac/README.md) | Cryptography | RFC 4231 HMAC-SHA256 using BMI2 `rorx` + AVX2 verification |
+| **24** | [LZ77 Sliding-Window Compressor](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/24_lz77_compressor/README.md) | Compression | Lossless `<offset, len, lit>` compression + AVX2 bit-exact verification |
+| **25** | [4 KB-Page B-Tree Disk DB](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/25_btree_page_db/README.md) | Storage Engines | Sorted 4 KB `mmap` (`MAP_SHARED` + `msync`) page with $O(\log N)$ binary search |
+| **26** | [`epoll` HTTP Reverse Proxy](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/26_http_ws_reverse_proxy/README.md) | Network Proxies | Non-blocking `epoll` reverse proxy (`0.0.0.0:8084` -> `127.0.0.1:18084`) |
 
 ---
 

@@ -4,7 +4,7 @@ CC        ?= gcc
 CFLAGS    ?= -O3 -Wall -Wextra -march=native
 LD        ?= ld
 
-.PHONY: all test clean
+.PHONY: all test bench clean
 all: ws_frame_unopt ws_frame_opt ws_frame_ref ws_epoll_server
 
 ws_frame_unopt: ws_frame_unopt.asm
@@ -34,3 +34,11 @@ test: all
 
 clean:
 	rm -f *.o ws_frame_unopt ws_frame_opt ws_frame_ref ws_epoll_server
+
+bench: all
+	@for bin in ws_frame_unopt ws_frame_opt ws_frame_ref; do \
+		t0=$$(date +%s%N); \
+		for i in $$(seq 1 50); do ./$$bin >/dev/null; done; \
+		t1=$$(date +%s%N); \
+		printf "  %-18s 50 runs = %5d ms\n" "$$bin" "$$(( (t1 - t0) / 1000000 ))"; \
+	done

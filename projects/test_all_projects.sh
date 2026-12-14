@@ -38,6 +38,17 @@ PROJECTS=(
     "13_regex_jit_compiler:Regex/Pattern Native x86-64 JIT Compiler"
     "14_lsm_wal_storage_engine:Persistent CRC32C WAL Storage Engine"
     "15_websocket_epoll_server:RFC 6455 WebSocket Frame AVX2 Unmasker"
+    "16_mini_elf_loader:Custom Mini ELF64 PT_LOAD Loader"
+    "17_io_uring_echo_server:High-Throughput io_uring / epoll Echo Server"
+    "18_multicore_chacha_server:Multi-Core SO_REUSEPORT ChaCha20 epoll Server"
+    "19_dyn_elf_linker:Dynamic ELF64 .so Symbol Linker"
+    "20_expr_jit_compiler:Expression-to-x86-64 Native JIT Compiler"
+    "21_x86_encoder_disasm:x86-64 Instruction Encoder & ModR/M Decoder"
+    "22_wasm_bytecode_vm:WebAssembly Bytecode Stack VM"
+    "23_chacha20_poly1305_hmac:Pure Assembly HMAC-SHA256 (RFC 4231)"
+    "24_lz77_compressor:Lossless LZ77 Sliding-Window Compressor"
+    "25_btree_page_db:4KB-Page B-Tree Disk Database Engine"
+    "26_http_ws_reverse_proxy:epoll HTTP Reverse Proxy"
 )
 
 TOTAL=${#PROJECTS[@]}

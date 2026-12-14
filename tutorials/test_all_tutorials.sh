@@ -17,7 +17,7 @@ C_YELLOW="\033[1;33m"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo -e "${C_CYAN}======================================================================${C_RESET}"
-echo -e "${C_BOLD}     ASSEMBLY FOUNDATIONS - ALL 46 TUTORIAL MODULES TEST SUITE        ${C_RESET}"
+echo -e "${C_BOLD}     ASSEMBLY FOUNDATIONS - ALL 52 TUTORIAL MODULES TEST SUITE        ${C_RESET}"
 echo -e "${C_CYAN}======================================================================${C_RESET}"
 echo ""
 

@@ -91,7 +91,18 @@ PROJECT_DIRS := \
 	projects/12_brainfuck_jit \
 	projects/13_regex_jit_compiler \
 	projects/14_lsm_wal_storage_engine \
-	projects/15_websocket_epoll_server
+	projects/15_websocket_epoll_server \
+	projects/16_mini_elf_loader \
+	projects/17_io_uring_echo_server \
+	projects/18_multicore_chacha_server \
+	projects/19_dyn_elf_linker \
+	projects/20_expr_jit_compiler \
+	projects/21_x86_encoder_disasm \
+	projects/22_wasm_bytecode_vm \
+	projects/23_chacha20_poly1305_hmac \
+	projects/24_lz77_compressor \
+	projects/25_btree_page_db \
+	projects/26_http_ws_reverse_proxy
 
 MODULE_DIRS := $(sort $(wildcard tutorials/*/))
 

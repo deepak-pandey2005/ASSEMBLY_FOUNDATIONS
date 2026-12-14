@@ -10,7 +10,7 @@ TOTAL=0
 PASSED=0
 FAILED=0
 
-for dir in "$ROOT_DIR"/tutorials/[0-4][0-9]_*/; do
+for dir in "$ROOT_DIR"/tutorials/[0-9][0-9]_*/; do
     mod="$(basename "$dir")"
     if [ -f "$dir/kata_solution.asm" ] && [ -f "$dir/kata_test.sh" ]; then
         TOTAL=$((TOTAL + 1))
