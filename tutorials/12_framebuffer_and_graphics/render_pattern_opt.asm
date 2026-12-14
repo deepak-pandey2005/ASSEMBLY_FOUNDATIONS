@@ -2,7 +2,7 @@
 ; tutorials/12_framebuffer_and_graphics/render_pattern_opt.asm
 ; Optimized AVX2 + Single-Syscall 256x256 PPM Gradient Renderer
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     fname:    db "canvas.ppm", 0

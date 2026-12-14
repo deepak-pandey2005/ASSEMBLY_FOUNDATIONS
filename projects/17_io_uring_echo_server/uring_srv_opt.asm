@@ -7,7 +7,7 @@
 ;   SQE: [0] opcode(1B) | [1] flags(1B) | [4..7] fd(4B) | [16..23] addr | [24..27] len
 ;   CQE: [0..7] user_data(8B) | [8..11] res(4B) | [12..15] flags(4B)
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_SOCKET        41
 %define SYS_BIND          49

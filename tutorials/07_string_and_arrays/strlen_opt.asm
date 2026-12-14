@@ -2,7 +2,7 @@
 ; tutorials/07_string_and_arrays/strlen_opt.asm
 ; Optimized AVX2 32-Byte/Cycle strlen() using vpcmpeqb + vpmovmskb + tzcnt
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     align 32

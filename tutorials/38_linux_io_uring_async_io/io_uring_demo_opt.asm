@@ -2,7 +2,7 @@
 ; tutorials/38_linux_io_uring_async_io/io_uring_demo_opt.asm
 ; Optimized Batched io_uring: submits 2 SQEs (NOP + WRITE) in ONE io_uring_enter!
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_IO_URING_SETUP 425
 %define SYS_IO_URING_ENTER 426

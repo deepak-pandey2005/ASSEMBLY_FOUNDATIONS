@@ -2,7 +2,7 @@
 ; tutorials/26_terminal_graphics_and_raw_io/ansi_canvas_opt.asm
 ; Optimized Single-Syscall ANSI Terminal Canvas (batches entire frame in RAM)
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     hdr_seq: db 27, "[1;36m=== [OPT 1-SYSCALL ANSI CANVAS] ===", 27, "[0m", 10

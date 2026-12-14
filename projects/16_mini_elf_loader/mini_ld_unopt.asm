@@ -4,7 +4,7 @@
 ; Validates Elf64_Ehdr, loops over Elf64_Phdr, maps PT_LOAD via sys_mmap,
 ; copies segment bytes byte-by-byte, and invokes e_entry -> expects return 42.
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define ELF_MAGIC  0x464C457F           ; "\x7FELF"
 %define PT_LOAD    1

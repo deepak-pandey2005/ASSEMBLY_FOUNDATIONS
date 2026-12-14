@@ -15,7 +15,7 @@
 ;   [15..307214] : 320*320*3 RGB bytes (R0, G0, B0, R1, G1, B1, ...)
 ; ==============================================================================
 
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     filename: db "render.ppm", 0

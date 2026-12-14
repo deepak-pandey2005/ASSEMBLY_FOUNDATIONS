@@ -8,7 +8,7 @@
 ;   Slot i (64B): [0] status (0=free,1=used) | [1..31] key[31] | [32..63] value[32]
 ; ==============================================================================
 
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 global _start
 

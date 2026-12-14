@@ -106,7 +106,7 @@ PROJECT_DIRS := \
 
 MODULE_DIRS := $(sort $(wildcard tutorials/*/))
 
-.PHONY: all clean help test test-network test-epoll test-ffi projects test-projects modules test-modules bench size-report
+.PHONY: all clean help test test-network test-epoll test-ffi projects test-projects modules test-modules test-katas test-boot test-all bench size-report
 
 all: $(PROGRAMS) projects
 	@echo "=========================================================="
@@ -136,6 +136,19 @@ projects:
 
 test-projects:
 	@projects/test_all_projects.sh
+
+test-katas:
+	@scripts/test_katas.sh
+
+test-boot:
+	@$(MAKE) -C tutorials/44_baremetal_long_mode_paging test
+	@$(MAKE) -C tutorials/49_kernel64_shell_scheduler test
+	@$(MAKE) -C tutorials/50_uefi_pe32plus_bootloader test
+
+test-all: test-projects test-modules test-katas test-boot
+	@echo "=========================================================="
+	@echo " ALL 26 PROJECTS, 52 MODULES, 52 KATAS & QEMU BOOT OK!    "
+	@echo "=========================================================="
 
 bench:
 	@scripts/bench.sh

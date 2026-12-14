@@ -9,7 +9,7 @@
 ;   MSG0..3      : 4 x 128-bit XMM registers holding W[0..15] (host-endian)
 ; ==============================================================================
 
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 global _start
 

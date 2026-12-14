@@ -3,7 +3,7 @@
 ; Unoptimized Baseline: Backtracking Pattern Matcher (supports literal, '.', '*')
 ; Usage: ./regex_jit_unopt <pattern> <text>  (exit 0 = match, exit 1 = no match)
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     msg_match:   db "[+] [UNOPT] Pattern MATCHED!", 10

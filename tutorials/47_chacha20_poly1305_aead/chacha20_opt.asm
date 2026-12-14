@@ -8,7 +8,7 @@
 ;   XMM2 = Row 2: [ k4  k5  k6  k7 ]  (Key bytes 16..31)
 ;   XMM3 = Row 3: [ ctr n0  n1  n2 ]  (Block counter + 96-bit Nonce)
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     align 16

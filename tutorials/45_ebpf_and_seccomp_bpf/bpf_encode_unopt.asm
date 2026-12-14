@@ -5,7 +5,7 @@
 ; Byte-by-Byte 64-Bit eBPF Instruction Encoding (8 bytes = 64 bits):
 ;   [0] opcode (8b) | [1] dst_reg:4 | src_reg:4 | [2..3] off (16b) | [4..7] imm (32b)
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     msg_ok: db "[+] [UNOPT] Constructed classic seccomp-bpf & 64-bit eBPF insns.", 10

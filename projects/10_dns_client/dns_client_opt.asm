@@ -5,7 +5,7 @@
 ;   - AVX2 vpcmpeqb dot/NUL label-length scanner
 ;   - Fast 16-bit bswap/xchg RR decoder + offline RFC 1035 vector fallback
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_SOCKET     41
 %define SYS_SENDTO     44

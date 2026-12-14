@@ -9,7 +9,7 @@
 ;     Plaintext = 3243f6a8 885a308d 313198a2 e0370734
 ;     Cipher    = 3925841d 02dc09fb dc118597 196a0b32
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     align 32

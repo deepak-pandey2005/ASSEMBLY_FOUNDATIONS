@@ -12,7 +12,7 @@
 ;   44..   [ Left_16bit (2B, LE) | Right_16bit (2B, LE) ] x 88,200 frames
 ; ==============================================================================
 
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     filename: db "output.wav", 0

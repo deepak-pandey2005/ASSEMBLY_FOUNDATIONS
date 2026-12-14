@@ -2,7 +2,7 @@
 ; tutorials/47_chacha20_poly1305_aead/chacha20_unopt.asm
 ; Scalar ChaCha20 20-Round Block Function (RFC 8439 Section 2.3.2)
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     align 16

@@ -7,7 +7,7 @@
 ;   - Sets up initial Linux stack (argc=1, argv[0], NULL, envp=NULL, AT_NULL)
 ;   - Transfers control directly to load_base + e_entry!
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_FSTAT        5
 %define ELF_MAGIC        0x464C457F

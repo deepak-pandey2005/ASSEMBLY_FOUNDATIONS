@@ -2,7 +2,7 @@
 ; tutorials/45_ebpf_and_seccomp_bpf/bpf_encode_opt.asm
 ; Packed 64-bit eBPF & Seccomp-BPF Bytecode Emitter + In-Process eBPF VM Verifier
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 ; Pack a 64-bit eBPF instruction at compile time into a single QWORD!
 %define EBPF_INSN(op, dst, src, off, imm) \

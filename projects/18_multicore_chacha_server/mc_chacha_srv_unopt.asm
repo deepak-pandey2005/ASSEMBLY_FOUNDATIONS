@@ -2,7 +2,7 @@
 ; projects/18_multicore_chacha_server/mc_chacha_srv_unopt.asm
 ; Single-Threaded Blocking TCP Server with Scalar ChaCha20 Stream Cipher (8083)
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_SOCKET     41
 %define SYS_ACCEPT     43

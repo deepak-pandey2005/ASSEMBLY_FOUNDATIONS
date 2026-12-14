@@ -2,7 +2,7 @@
 ; tutorials/33_heap_allocator_sys_brk/heap_allocator_opt.asm
 ; Optimized 16-Byte-Aligned Bump + Free-List Arena Allocator (1 sys_brk batch)
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_BRK 12
 

@@ -4,7 +4,7 @@
 ; Contrast with bf_jit_opt.asm (Native x86-64 RWX JIT + RLE + [-] peephole)
 ; ==============================================================================
 
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 BITS 64
 default rel

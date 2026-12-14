@@ -2,7 +2,7 @@
 ; tutorials/42_aes_ni_and_avx2_fma/aes_fma_unopt.asm
 ; Unoptimized baseline: scalar float MAC loop + scalar XOR cipher round
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     align 32

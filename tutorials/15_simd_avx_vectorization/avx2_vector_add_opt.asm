@@ -2,7 +2,7 @@
 ; tutorials/15_simd_avx_vectorization/avx2_vector_add_opt.asm
 ; Optimized Unrolled 2x AVX2 Vector Addition (16 x 32-bit ints per iteration)
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     align 32

@@ -3,7 +3,7 @@
 ; Optimized Terminal Snake: Single-Buffer ANSI Frame Flush (1 sys_write/frame)
 ; Eliminates ~900 per-cell sys_write syscalls per frame from snake_unopt.asm.
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_IOCTL     16
 %define SYS_NANOSLEEP 35

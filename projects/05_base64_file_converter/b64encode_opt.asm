@@ -10,7 +10,7 @@
 ;   Output 4 bytes: [c0: b0>>2] [c1: b0&3|b1>>4] [c2: b1&F|b2>>6] [c3: b2&3F]
 ; ==============================================================================
 
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     b64_table:    db "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"

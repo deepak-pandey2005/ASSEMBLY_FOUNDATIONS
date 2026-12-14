@@ -2,7 +2,7 @@
 ; projects/17_io_uring_echo_server/uring_srv_unopt.asm
 ; Unoptimized Baseline: Blocking accept() TCP Echo Server on Port 8082
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_SOCKET     41
 %define SYS_ACCEPT     43

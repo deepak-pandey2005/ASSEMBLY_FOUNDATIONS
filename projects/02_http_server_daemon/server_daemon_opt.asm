@@ -15,7 +15,7 @@
 ;     [4..11] data.u64   = fd
 ; ==============================================================================
 
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_SOCKET        41
 %define SYS_ACCEPT4       288

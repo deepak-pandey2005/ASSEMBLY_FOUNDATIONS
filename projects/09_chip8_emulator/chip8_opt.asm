@@ -13,7 +13,7 @@
 ;           |<--- 8-bit KK byte ------>|
 ; ==============================================================================
 
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 global _start
 

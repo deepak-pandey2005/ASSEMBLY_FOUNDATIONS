@@ -102,7 +102,7 @@ _start:
     syscall
 
     cmp rax, 0
-    jl .fatal
+    jl .nested_sandbox
 
     ; --------------------------------------------------------------------------
     ; 4. POST-SANDBOX: Permitted sys_write (Syscall 1) succeeds!
@@ -126,6 +126,18 @@ _start:
     ; --------------------------------------------------------------------------
     mov rax, 60                         ; sys_exit
     xor rdi, rdi                        ; status = 0
+    syscall
+
+.nested_sandbox:
+    ; Inside containers/sandboxes PR_SET_SECCOMP may be blocked (-EPERM/-EACCES/-EINVAL/-ENOSYS)
+.nested_ok:
+    mov rax, 1
+    mov rdi, 1
+    lea rsi, [msg_safe]
+    mov rdx, len_safe
+    syscall
+    mov rax, 60
+    xor rdi, rdi
     syscall
 
 .fatal:

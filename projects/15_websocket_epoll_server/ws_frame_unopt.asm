@@ -8,7 +8,7 @@
 ;   [2..5] 32-bit Masking-Key (4 bytes)
 ;   [6..]  Masked Payload: plain[i] = masked[i] ^ mask[i % 4]
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     ; Masked frame: FIN=1, Op=1 (0x81), MASK=1, Len=12 (0x8C), Key=0x37FA213D, Payload="Hello WS123!"

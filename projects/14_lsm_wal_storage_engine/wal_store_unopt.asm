@@ -3,7 +3,7 @@
 ; Unoptimized Baseline: Append-only WAL Key-Value Engine with Software Checksum
 ; Usage: ./wal_store_unopt <put k v | get k>
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_FSYNC 74
 %define O_RDWR    0x0002

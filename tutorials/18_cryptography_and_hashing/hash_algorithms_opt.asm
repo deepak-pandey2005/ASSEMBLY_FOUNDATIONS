@@ -2,7 +2,7 @@
 ; tutorials/18_cryptography_and_hashing/hash_algorithms_opt.asm
 ; Optimized Hardware SSE4.2 CRC32C + Unrolled FNV-1a 64-bit Hash
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     payload: db "Assembly Foundations Hardware CRC32C!", 0

@@ -5,7 +5,7 @@
 ;   - Full SHA-1 (80-round FIPS 180-4) + Base64 Sec-WebSocket-Accept handshake
 ;   - AVX2 vpbroadcastd + vpxor masked frame decoder & echo responder
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_SOCKET        41
 %define SYS_BIND          49

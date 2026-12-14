@@ -9,7 +9,7 @@
 ;   [56..63 mod]  : 64-bit Big-Endian bit length (L * 8)
 ; ==============================================================================
 
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 global _start
 

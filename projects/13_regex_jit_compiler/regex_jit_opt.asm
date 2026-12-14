@@ -14,7 +14,7 @@
 ;   .fail:       31 C0            (xor eax, eax)
 ;                C3               (ret)
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define PROT_RWX      7
 %define MAP_PRIV_ANON 0x22

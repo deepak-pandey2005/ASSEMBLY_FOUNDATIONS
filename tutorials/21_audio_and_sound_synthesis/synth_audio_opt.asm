@@ -2,7 +2,7 @@
 ; tutorials/21_audio_and_sound_synthesis/synth_audio_opt.asm
 ; Optimized Zero-Division Square-Wave 8kHz 8-Bit PCM WAV Generator (1 sys_write)
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     fname:  db "sound.wav", 0

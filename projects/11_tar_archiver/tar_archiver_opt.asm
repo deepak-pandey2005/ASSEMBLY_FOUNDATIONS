@@ -5,7 +5,7 @@
 ;   - 64 KB block-aligned I/O buffer (128x fewer read/write syscalls)
 ;   - Full GNU tar interop: create / list / extract
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_FSTAT 5
 %define O_RDONLY  0

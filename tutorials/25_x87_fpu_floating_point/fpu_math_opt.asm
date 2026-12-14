@@ -2,7 +2,7 @@
 ; tutorials/25_x87_fpu_floating_point/fpu_math_opt.asm
 ; Optimized AVX2 Vector Float Math (vsqrtps + vfmadd231ps vs legacy x87 stack)
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     align 32

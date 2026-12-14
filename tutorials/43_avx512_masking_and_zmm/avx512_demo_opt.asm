@@ -8,7 +8,7 @@
 ;   Opmask k1 = 0x5555 (0101_0101_0101_0101b):
 ;     {k1}{z} computes L[i] = (mask[i]) ? a[i] + b[i] : 0 in ONE instruction!
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     align 64

@@ -7,7 +7,7 @@
 ;         [56..57] e_phnum
 ;   Phdr: [0..3] p_type (1=PT_LOAD) | [8..15] p_offset | [16..23] p_vaddr | [32..39] p_filesz
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define ELF_MAGIC  0x464C457F
 %define PT_LOAD    1

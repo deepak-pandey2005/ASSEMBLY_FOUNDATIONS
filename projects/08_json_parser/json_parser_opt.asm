@@ -10,7 +10,7 @@
 ;   tzcnt     : extracts exact byte offset of next '"' in 1 cycle, blsr clears it
 ; ==============================================================================
 
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 global _start
 

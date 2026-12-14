@@ -2,7 +2,7 @@
 ; tutorials/43_avx512_masking_and_zmm/avx512_demo_unopt.asm
 ; Unoptimized baseline: scalar conditional masked 16-int array addition
 ; ==============================================================================
-%include "../../projects/common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     align 64

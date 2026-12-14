@@ -4,7 +4,7 @@
 ; Loaded from disk and executed by mini_ld_dyn!
 ; ==============================================================================
 default rel
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 section .data
     msg_guest: db "[+] [GUEST PIE] Executed from external ELF64 via mini_ld_dyn!", 10

@@ -7,7 +7,7 @@
 ;   [4..31] key[28] (null-padded)
 ;   [32..63] value[32] (null-padded)
 ; ==============================================================================
-%include "../common/io_helpers.inc"
+%include "../../lib/io.inc"
 
 %define SYS_FSYNC 74
 %define O_RDWR    0x0002
