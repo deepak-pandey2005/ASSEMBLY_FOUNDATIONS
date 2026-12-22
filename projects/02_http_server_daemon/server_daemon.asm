@@ -3,6 +3,37 @@
 ; Description: Multi-route concurrent HTTP/1.1 Web Server Daemon in pure assembly
 ; Architecture: x86-64 Linux
 ; Assembler: NASM
+;
+; ==============================================================================
+; CPU EXECUTION VISUALIZATION (x86-64 Socket Lifecycle & Syscall ABI)
+; ==============================================================================
+;
+;  Linux x86-64 Syscall ABI: RAX=nr, RDI=a1, RSI=a2, RDX=a3, R10=a4, R8=a5, R9=a6
+;  (Note: R10 replaces RCX because SYSCALL hardware overwrites RCX with RIP!)
+;
+;  +-------------------------------------------------------------------------+
+;  | _start:                                                                 |
+;  |   SYS_SOCKET(41)     -> RAX = server_fd                                 |
+;  |   SYS_SETSOCKOPT(54) -> R10=&reuse_val, R8=4 (SO_REUSEADDR=1)           |
+;  |   SYS_BIND(49)       -> RSI=&server_addr (AF_INET, 0x901F=8080, 0.0.0.0)|
+;  |   SYS_LISTEN(50)     -> RSI=16 (kernel SYN/accept backlog)              |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== BLOCKING ACCEPT LOOP (.accept_loop) ================+
+;  |  SYS_ACCEPT(43, server_fd, NULL, NULL) -> Ring-0 blocks until TCP SYN   |
+;  |  Returns RAX = client_fd                                                |
+;  |       |                                                                 |
+;  |       v                                                                 |
+;  |  handle_client:                                                         |
+;  |    SYS_READ(0, client_fd, req_buf, 2047) -> RAX = bytes read            |
+;  |    matches_prefix(RDI=req_buf, RSI=route):                              |
+;  |      - "GET /api/status" -> SYS_WRITE(client_fd, http_200_json)         |
+;  |      - "GET / " or "GET /index.html" -> SYS_WRITE(client_fd, 200_html)  |
+;  |      - else -> SYS_WRITE(client_fd, http_404)                           |
+;  |    SYS_CLOSE(3, client_fd)                                              |
+;  +=========================================================================+
+;
 
 ;
 ; ==============================================================================
@@ -113,22 +144,23 @@ global _start
 ; Helper: Check prefix match
 ; RDI = buffer, RSI = target prefix
 ; Returns RAX = 1 if match, 0 if no match
+; CPU: Byte-by-byte compare using RCX as 64-bit index; terminates on NUL in RSI.
 ; ------------------------------------------------------------------------------
 matches_prefix:
-    xor rcx, rcx
+    xor rcx, rcx                        ; RCX = 0 (byte offset)
 .loop:
-    mov al, [rsi + rcx]
-    test al, al
-    jz .match
-    cmp al, [rdi + rcx]
-    jne .nomatch
-    inc rcx
+    mov al, [rsi + rcx]                 ; AL = prefix[RCX]
+    test al, al                         ; Set RFLAGS.ZF=1 if AL == '\0'
+    jz .match                           ; End of prefix -> all chars matched
+    cmp al, [rdi + rcx]                 ; Compare prefix[RCX] vs req_buf[RCX]
+    jne .nomatch                        ; Mismatch -> return 0
+    inc rcx                             ; RCX++
     jmp .loop
 .match:
-    mov rax, 1
+    mov rax, 1                          ; Return 1 (true)
     ret
 .nomatch:
-    xor rax, rax
+    xor rax, rax                        ; Return 0 (false)
     ret
 
 ; ------------------------------------------------------------------------------
@@ -136,20 +168,20 @@ matches_prefix:
 ; ------------------------------------------------------------------------------
 handle_client:
     ; Read HTTP Request from client_fd
-    mov rax, 0                          ; sys_read
-    mov rdi, [client_fd]
-    lea rsi, [req_buf]
-    mov rdx, 2047
-    syscall
+    mov rax, 0                          ; RAX = 0 (sys_read)
+    mov rdi, [client_fd]                ; RDI = accepted socket fd
+    lea rsi, [req_buf]                  ; RSI = 2048-byte request buffer in .bss
+    mov rdx, 2047                       ; RDX = max bytes to read
+    syscall                             ; Ring-3 -> Ring-0: read TCP stream into req_buf
 
-    cmp rax, 0
+    cmp rax, 0                          ; RAX <= 0 means EOF or error
     jle .close_client
 
     ; Route: /api/status
     lea rdi, [req_buf]
     lea rsi, [path_api]
     call matches_prefix
-    test rax, rax
+    test rax, rax                       ; ZF=0 if prefix matched
     jnz .send_json
 
     ; Route: / or /index.html
@@ -189,9 +221,9 @@ handle_client:
     syscall
 
 .close_client:
-    mov rax, 3                          ; sys_close
-    mov rdi, [client_fd]
-    syscall
+    mov rax, 3                          ; RAX = 3 (sys_close)
+    mov rdi, [client_fd]                ; RDI = client socket fd
+    syscall                             ; Kernel sends TCP FIN and frees fd
     ret
 
 ; ------------------------------------------------------------------------------
@@ -199,39 +231,39 @@ handle_client:
 ; ------------------------------------------------------------------------------
 _start:
     ; 1. Create TCP Socket: sys_socket(AF_INET=2, SOCK_STREAM=1, 0)
-    mov rax, 41                         ; sys_socket
-    mov rdi, 2                          ; AF_INET
-    mov rsi, 1                          ; SOCK_STREAM
-    xor rdx, rdx
-    syscall
+    mov rax, 41                         ; RAX = 41 (sys_socket)
+    mov rdi, 2                          ; RDI = AF_INET (IPv4)
+    mov rsi, 1                          ; RSI = SOCK_STREAM (TCP)
+    xor rdx, rdx                        ; RDX = 0 (default protocol)
+    syscall                             ; Returns RAX = socket fd (or -errno)
 
-    cmp rax, 0
+    cmp rax, 0                          ; Check for negative errno
     jl .fatal_error
-    mov [server_fd], rax
+    mov [server_fd], rax                ; Persist listening fd in .bss
 
     ; 2. Enable SO_REUSEADDR: sys_setsockopt(sockfd, SOL_SOCKET=1, SO_REUSEADDR=2, &opt, 4)
-    mov rax, 54                         ; sys_setsockopt
-    mov rdi, [server_fd]
-    mov rsi, 1                          ; SOL_SOCKET
-    mov rdx, 2                          ; SO_REUSEADDR
-    lea r10, [reuse_val]
-    mov r8, 4
+    mov rax, 54                         ; RAX = 54 (sys_setsockopt)
+    mov rdi, [server_fd]                ; RDI = arg1 (sockfd)
+    mov rsi, 1                          ; RSI = arg2 (SOL_SOCKET)
+    mov rdx, 2                          ; RDX = arg3 (SO_REUSEADDR)
+    lea r10, [reuse_val]                ; R10 = arg4 (&optval; syscall ABI uses R10, not RCX)
+    mov r8, 4                           ; R8  = arg5 (sizeof(int) = 4)
     syscall
 
     ; 3. Bind to 0.0.0.0:8080: sys_bind(sockfd, &server_addr, addr_len)
-    mov rax, 49                         ; sys_bind
+    mov rax, 49                         ; RAX = 49 (sys_bind)
     mov rdi, [server_fd]
-    lea rsi, [server_addr]
-    mov rdx, addr_len
+    lea rsi, [server_addr]              ; RSI = pointer to 16-byte sockaddr_in
+    mov rdx, addr_len                   ; RDX = 16 bytes
     syscall
 
     cmp rax, 0
     jl .fatal_error
 
     ; 4. Listen: sys_listen(sockfd, backlog=16)
-    mov rax, 50                         ; sys_listen
+    mov rax, 50                         ; RAX = 50 (sys_listen)
     mov rdi, [server_fd]
-    mov rsi, 16
+    mov rsi, 16                         ; RSI = max pending connections in accept queue
     syscall
 
     ; Print startup banner
@@ -243,14 +275,14 @@ _start:
 
 .accept_loop:
     ; 5. Accept Client: sys_accept(server_fd, NULL, NULL)
-    mov rax, 43                         ; sys_accept
+    mov rax, 43                         ; RAX = 43 (sys_accept)
     mov rdi, [server_fd]
-    xor rsi, rsi
-    xor rdx, rdx
-    syscall
+    xor rsi, rsi                        ; RSI = NULL (don't capture client sockaddr)
+    xor rdx, rdx                        ; RDX = NULL (don't capture addrlen)
+    syscall                             ; Blocks in Ring-0 until client connects; RAX = client_fd
 
     cmp rax, 0
-    jl .accept_loop
+    jl .accept_loop                     ; Retry on signal/error
     mov [client_fd], rax
 
     ; Handle request directly and close connection
@@ -259,6 +291,6 @@ _start:
     jmp .accept_loop
 
 .fatal_error:
-    mov rax, 60
-    mov rdi, 1
+    mov rax, 60                         ; sys_exit
+    mov rdi, 1                          ; exit code 1
     syscall

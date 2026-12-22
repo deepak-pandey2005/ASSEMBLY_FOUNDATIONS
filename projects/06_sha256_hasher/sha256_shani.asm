@@ -3,10 +3,38 @@
 ; Hardware-Accelerated Intel SHA-NI (sha256rnds2 / sha256msg1 / sha256msg2)
 ; Run natively on SHA-NI CPUs or via: qemu-x86_64 -cpu max ./sha256_shani
 ; ==============================================================================
-; Byte-by-Byte SHA-NI XMM State Mapping:
-;   STATE0 (xmm1): [ A (127:96) | B (95:64) | E (63:32) | F (31:0) ]
-;   STATE1 (xmm2): [ C (127:96) | D (95:64) | G (63:32) | H (31:0) ]
-;   MSG0..3      : 4 x 128-bit XMM registers holding W[0..15] (host-endian)
+; CPU EXECUTION VISUALIZATION (Intel SHA-NI Hardware Pipeline)
+; ==============================================================================
+;
+;  Byte-by-Byte SHA-NI XMM State Mapping:
+;    STATE0 (xmm1): [ A (127:96) | B (95:64) | E (63:32) | F (31:0) ]
+;    STATE1 (xmm2): [ C (127:96) | D (95:64) | G (63:32) | H (31:0) ]
+;    MSG0..3      : XMM4..XMM7 holding W[0..15] (PSHUFB BE->LE)
+;    XMM0         : Implicit operand to SHA256RNDS2 (holds W[i..i+1] + K[i..i+1])
+;
+;  +-------------------------------------------------------------------------+
+;  | 1. Pack init_H[0..7] -> XMM1 (STATE0=[A,B,E,F]), XMM2 (STATE1=[C,D,G,H])|
+;  | 2. Pad message into 64-byte blocks                                      |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== HARDWARE SHA-NI BLOCK LOOP (.block_loop) ===========+
+;  |  Save STATE0->XMM8, STATE1->XMM9; Load & PSHUFB 64B -> XMM4..XMM7       |
+;  |                                                                         |
+;  |  Per 4-Round Hardware Step (SHANI_4ROUNDS):                             |
+;  |    XMM0 = W[i..i+3] + K[i..i+3]                                         |
+;  |    SHA256RNDS2 XMM2, XMM1  (executes 2 SHA-256 rounds using XMM0[63:0]) |
+;  |    PSHUFD XMM0, XMM0, 0x0E (move high 64 bits W[i+2..i+3] to XMM0[63:0])|
+;  |    SHA256RNDS2 XMM1, XMM2  (executes next 2 SHA-256 rounds)             |
+;  |    SHA256MSG1 + PALIGNR + PADDD + SHA256MSG2 (hardware W[t] expansion)  |
+;  |                                                                         |
+;  |  Accumulate: PADDD XMM1, XMM8; PADDD XMM2, XMM9                         |
+;  +=========================================================================+
+;                                      |
+;                                      v
+;  +-------------------------------------------------------------------------+
+;  | 3. Unpack XMM1/XMM2 -> state_H[0..7] -> hex_digest -> WRITE_FD -> EXIT  |
+;  +-------------------------------------------------------------------------+
 ; ==============================================================================
 
 %include "../../lib/io.inc"
@@ -138,53 +166,53 @@ _start:
     test rbp, rbp
     jz .done_blocks
 
-    movdqa xmm8, xmm1                   ; save STATE0
-    movdqa xmm9, xmm2                   ; save STATE1
+    movdqa xmm8, xmm1                   ; Save initial STATE0 [A,B,E,F] for post-block add
+    movdqa xmm9, xmm2                   ; Save initial STATE1 [C,D,G,H] for post-block add
 
     ; Load 64-byte block into xmm4..xmm7 (MSG0..MSG3) and byte-swap
-    movdqu xmm4, [r15]
-    movdqu xmm5, [r15 + 16]
-    movdqu xmm6, [r15 + 32]
-    movdqu xmm7, [r15 + 48]
-    pshufb xmm4, xmm14
+    movdqu xmm4, [r15]                  ; MSG0 = bytes 0..15
+    movdqu xmm5, [r15 + 16]             ; MSG1 = bytes 16..31
+    movdqu xmm6, [r15 + 32]             ; MSG2 = bytes 32..47
+    movdqu xmm7, [r15 + 48]             ; MSG3 = bytes 48..63
+    pshufb xmm4, xmm14                  ; Big-endian -> little-endian 32-bit words
     pshufb xmm5, xmm14
     pshufb xmm6, xmm14
     pshufb xmm7, xmm14
 
     ; Rounds 0..3 (MSG0)
-    movdqa     xmm0, xmm4
-    paddd      xmm0, [r14 + 0]
-    sha256rnds2 xmm2, xmm1
-    pshufd     xmm0, xmm0, 0x0E
-    sha256rnds2 xmm1, xmm2
+    movdqa     xmm0, xmm4               ; XMM0 = W[0..3]
+    paddd      xmm0, [r14 + 0]          ; XMM0 = W[0..3] + K[0..3]
+    sha256rnds2 xmm2, xmm1              ; Hardware rounds 0..1 (reads implicit XMM0[63:0])
+    pshufd     xmm0, xmm0, 0x0E         ; Shift upper 64 bits W[2..3]+K[2..3] into XMM0[63:0]
+    sha256rnds2 xmm1, xmm2              ; Hardware rounds 2..3
 
     ; Rounds 4..7 (MSG1) + schedule MSG0 for rounds 16..19
-    movdqa     xmm0, xmm5
-    paddd      xmm0, [r14 + 16]
-    sha256rnds2 xmm2, xmm1
+    movdqa     xmm0, xmm5               ; XMM0 = W[4..7]
+    paddd      xmm0, [r14 + 16]         ; XMM0 = W[4..7] + K[4..7]
+    sha256rnds2 xmm2, xmm1              ; Hardware rounds 4..5
     pshufd     xmm0, xmm0, 0x0E
-    sha256rnds2 xmm1, xmm2
-    sha256msg1 xmm4, xmm5
+    sha256rnds2 xmm1, xmm2              ; Hardware rounds 6..7
+    sha256msg1 xmm4, xmm5               ; Partial schedule: W[t-16] + s0(W[t-15])
 
     ; Rounds 8..11 (MSG2) + schedule MSG1
-    movdqa     xmm0, xmm6
-    paddd      xmm0, [r14 + 32]
-    sha256rnds2 xmm2, xmm1
+    movdqa     xmm0, xmm6               ; XMM0 = W[8..11]
+    paddd      xmm0, [r14 + 32]         ; XMM0 = W[8..11] + K[8..11]
+    sha256rnds2 xmm2, xmm1              ; Hardware rounds 8..9
     pshufd     xmm0, xmm0, 0x0E
-    sha256rnds2 xmm1, xmm2
-    sha256msg1 xmm5, xmm6
+    sha256rnds2 xmm1, xmm2              ; Hardware rounds 10..11
+    sha256msg1 xmm5, xmm6               ; Partial schedule for MSG1
 
     ; Rounds 12..15 (MSG3) + finish MSG0 + start MSG2
-    movdqa     xmm0, xmm7
-    paddd      xmm0, [r14 + 48]
-    sha256rnds2 xmm2, xmm1
+    movdqa     xmm0, xmm7               ; XMM0 = W[12..15]
+    paddd      xmm0, [r14 + 48]         ; XMM0 = W[12..15] + K[12..15]
+    sha256rnds2 xmm2, xmm1              ; Hardware rounds 12..13
     movdqa     xmm3, xmm7
-    palignr    xmm3, xmm6, 4
-    paddd      xmm4, xmm3
-    sha256msg2 xmm4, xmm7
+    palignr    xmm3, xmm6, 4            ; Extract W[t-7] vector across MSG3:MSG2
+    paddd      xmm4, xmm3               ; Add W[t-7] to MSG0
+    sha256msg2 xmm4, xmm7               ; Finalize W[16..19] = + s1(W[t-2])
     pshufd     xmm0, xmm0, 0x0E
-    sha256rnds2 xmm1, xmm2
-    sha256msg1 xmm6, xmm7
+    sha256rnds2 xmm1, xmm2              ; Hardware rounds 14..15
+    sha256msg1 xmm6, xmm7               ; Partial schedule for MSG2
 
     ; Macro for 4-round + message-schedule step (rounds 16..47)
     %macro SHANI_4ROUNDS 5

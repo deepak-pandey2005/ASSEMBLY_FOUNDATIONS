@@ -1,8 +1,43 @@
 ; ==============================================================================
-; Project: b64encode.asm
+; Project: b64encode_unopt.asm
 ; Description: Streaming Base64 file converter CLI in pure x86-64 assembly
 ; Architecture: x86-64 Linux
 ; Assembler: NASM
+;
+; ==============================================================================
+; CPU EXECUTION VISUALIZATION (3-Byte -> 4-Char Bit-Packing & Streaming I/O)
+; ==============================================================================
+;
+;  +-------------------------------------------------------------------------+
+;  | 1. Ring-3 -> Ring-0 Setup:                                              |
+;  |    SYS_OPEN("input.bin", O_RDONLY) -> [in_fd]                           |
+;  |    SYS_OPEN("output.b64", O_CREAT|O_WRONLY|O_TRUNC, 0644) -> [out_fd]   |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== STREAMING CHUNK LOOP (.stream_loop) ================+
+;  |  SYS_READ([in_fd], in_buf, 3072) -> RCX = bytes read (0 = EOF)          |
+;  |                                                                         |
+;  |  .triplet_loop (while RCX >= 3):                                        |
+;  |    MOVZX EAX=[RSI], EBX=[RSI+1], EDX=[RSI+2]  (3 bytes = 24 bits)       |
+;  |    +--------+--------+--------+                                         |
+;  |    |   B0   |   B1   |   B2   |  24-bit input triplet                   |
+;  |    +--------+--------+--------+                                         |
+;  |     | 6 | 2+4  | 4+2  | 6 |                                             |
+;  |     v   v      v      v                                                 |
+;  |    [c0] [c1]  [c2]   [c3]  -> 4 x 6-bit indices -> b64_table[R9]        |
+;  |    RSI += 3, RDI += 4, R8 += 4, RCX -= 3                                |
+;  |                                                                         |
+;  |  .handle_tail (RCX == 1 or 2): pad remaining chars with '='             |
+;  |  .write_chunk: SYS_WRITE([out_fd], out_buf, R8)                         |
+;  +=========================================================================+
+;                                      |
+;                                      v
+;  +-------------------------------------------------------------------------+
+;  | .close_all: write '\n' -> SYS_CLOSE(out_fd) -> SYS_CLOSE(in_fd)         |
+;  |             -> SYS_WRITE(stdout, msg_done) -> SYS_EXIT(0)               |
+;  +-------------------------------------------------------------------------+
+;
 
 ;
 ; ==============================================================================
@@ -112,53 +147,53 @@ _start:
     xor r8, r8                  ; encoded bytes counter
 
 .triplet_loop:
-    cmp rcx, 3
-    jl .handle_tail
+    cmp rcx, 3                          ; At least 3 bytes remaining?
+    jl .handle_tail                     ; If < 3, handle 0/1/2-byte tail padding
 
-    ; Load 3 bytes: B0, B1, B2
-    movzx eax, byte [rsi]
-    movzx ebx, byte [rsi + 1]
-    movzx edx, byte [rsi + 2]
+    ; Load 3 bytes: B0, B1, B2 (MOVZX zero-extends 8-bit byte to 32/64-bit register)
+    movzx eax, byte [rsi]               ; EAX = B0 (0..255)
+    movzx ebx, byte [rsi + 1]           ; EBX = B1 (0..255)
+    movzx edx, byte [rsi + 2]           ; EDX = B2 (0..255)
 
     ; Char 1: B0 >> 2
     mov r9d, eax
-    shr r9d, 2
-    and r9d, 0x3F
-    mov r10b, [b64_table + r9]
+    shr r9d, 2                          ; Top 6 bits of B0
+    and r9d, 0x3F                       ; Mask to 0..63
+    mov r10b, [b64_table + r9]          ; Lookup Base64 ASCII char
     mov [rdi], r10b
 
     ; Char 2: ((B0 & 3) << 4) | (B1 >> 4)
     mov r9d, eax
-    and r9d, 3
-    shl r9d, 4
+    and r9d, 3                          ; Low 2 bits of B0
+    shl r9d, 4                          ; Shift to bits [5:4]
     mov r11d, ebx
-    shr r11d, 4
+    shr r11d, 4                         ; Top 4 bits of B1
     and r11d, 0x0F
-    or  r9d, r11d
+    or  r9d, r11d                       ; Combine into 6-bit index
     mov r10b, [b64_table + r9]
     mov [rdi + 1], r10b
 
     ; Char 3: ((B1 & 15) << 2) | (B2 >> 6)
     mov r9d, ebx
-    and r9d, 15
-    shl r9d, 2
+    and r9d, 15                         ; Low 4 bits of B1
+    shl r9d, 2                          ; Shift to bits [5:2]
     mov r11d, edx
-    shr r11d, 6
+    shr r11d, 6                         ; Top 2 bits of B2
     and r11d, 3
-    or  r9d, r11d
+    or  r9d, r11d                       ; Combine into 6-bit index
     mov r10b, [b64_table + r9]
     mov [rdi + 2], r10b
 
     ; Char 4: B2 & 0x3F
     mov r9d, edx
-    and r9d, 0x3F
+    and r9d, 0x3F                       ; Low 6 bits of B2
     mov r10b, [b64_table + r9]
     mov [rdi + 3], r10b
 
-    add rsi, 3
-    add rdi, 4
-    add r8, 4
-    sub rcx, 3
+    add rsi, 3                          ; Advance input pointer by 3 bytes
+    add rdi, 4                          ; Advance output pointer by 4 bytes
+    add r8, 4                           ; output_len += 4
+    sub rcx, 3                          ; remaining -= 3
     jmp .triplet_loop
 
 .handle_tail:

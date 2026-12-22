@@ -9,6 +9,39 @@
 ; - Message schedule expansion: W[0..63]
 ; - 64 compression rounds using Ch, Maj, Sigma0, Sigma1
 ; - Hexadecimal digest output formatter
+;
+; ==============================================================================
+; CPU EXECUTION VISUALIZATION (SHA-256 Block Pipeline & Register Window)
+; ==============================================================================
+;
+;  +-------------------------------------------------------------------------+
+;  | 1. SYS_READ(stdin, in_buf, 4096) -> R12 = input byte length             |
+;  | 2. FIPS 180-4 Pad into padded_msg:                                      |
+;  |    [msg (R12 B)] + [0x80] + [0x00... until len%64==56] + [BSWAP(R12*8)] |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== 64-BYTE BLOCK LOOP (.block_loop) ===================+
+;  |  A. Load W[0..15]: BSWAP EAX (Big-Endian -> x86 Little-Endian)          |
+;  |  B. Expand W[16..63] (.expand_w):                                       |
+;  |       s0 = ROR(W[t-15],7) ^ ROR(W[t-15],18) ^ (W[t-15]>>3)              |
+;  |       s1 = ROR(W[t-2],17) ^ ROR(W[t-2],19)  ^ (W[t-2]>>10)              |
+;  |       W[t] = W[t-16] + s0 + W[t-7] + s1                                 |
+;  |  C. Load Working State into 8 x 32-bit GPRs:                            |
+;  |       R8D=a, R9D=b, R10D=c, R11D=d, R12D=e, R13D=f, R14D=g, R15D=h      |
+;  |  D. 64 Compression Rounds (.round_loop, RCX=0..63):                     |
+;  |       EDX = temp1 = h + Sigma1(e) + Ch(e,f,g) + K[t] + W[t]             |
+;  |       EAX = temp2 = Sigma0(a) + Maj(a,b,c)                              |
+;  |       Shift window: h=g, g=f, f=e, e=d+temp1, d=c, c=b, b=a, a=t1+t2    |
+;  |  E. state_H[0..7] += [a..h]                                             |
+;  +=========================================================================+
+;                                      |
+;                                      v
+;  +-------------------------------------------------------------------------+
+;  | 3. Hex Formatter (.dword_to_hex): ROL EAX, 4 -> nibble -> ASCII         |
+;  | 4. SYS_WRITE(stdout, hex_digest, 65) -> SYS_EXIT(0)                     |
+;  +-------------------------------------------------------------------------+
+;
 
 ;
 ; ==============================================================================
@@ -199,12 +232,12 @@ _start:
     mov     rcx, 16
     mov     rsi, r14
 .load_w0_15:
-    mov     eax, [rsi]
-    bswap   eax                         ; Convert network/BE to host x86
-    mov     [rdi], eax
-    add     rsi, 4
-    add     rdi, 4
-    dec     rcx
+    mov     eax, [rsi]                  ; Load 32-bit big-endian word from message block
+    bswap   eax                         ; Reverse 4 bytes (BE -> LE) for x86 arithmetic
+    mov     [rdi], eax                  ; Store W[0..15] in host byte order
+    add     rsi, 4                      ; Next 4-byte input word
+    add     rdi, 4                      ; Next W[] slot
+    dec     rcx                         ; Decrement loop counter (updates RFLAGS.ZF)
     jnz     .load_w0_15
 
     ; 2. Expand Message Schedule W[16..63]
@@ -212,35 +245,35 @@ _start:
     ; s0 = ROTR(W[t-15], 7) ^ ROTR(W[t-15], 18) ^ (W[t-15] >> 3)
     ; s1 = ROTR(W[t-2], 17) ^ ROTR(W[t-2], 19) ^ (W[t-2] >> 10)
     ; W[t] = W[t-16] + s0 + W[t-7] + s1
-    mov     rcx, 16
-    lea     rdi, [rel W_schedule]
+    mov     rcx, 16                     ; RCX = t (16..63)
+    lea     rdi, [rel W_schedule]       ; RDI = base of W[0..63]
 .expand_w:
     ; s0 calculation for W[t-15]
-    mov     eax, [rdi + (rcx - 15) * 4]
+    mov     eax, [rdi + (rcx - 15) * 4] ; Load W[t-15]
     mov     edx, eax
-    ror     edx, 7
+    ror     edx, 7                      ; Rotate right 7 bits (mod 2^32)
     mov     ebx, eax
-    ror     ebx, 18
+    ror     ebx, 18                     ; Rotate right 18 bits
     xor     edx, ebx
-    shr     eax, 3
-    xor     edx, eax                    ; edx = s0
+    shr     eax, 3                      ; Logical shift right 3 bits (zero-fill MSB)
+    xor     edx, eax                    ; EDX = s0
 
     ; s1 calculation for W[t-2]
-    mov     eax, [rdi + (rcx - 2) * 4]
+    mov     eax, [rdi + (rcx - 2) * 4]  ; Load W[t-2]
     mov     ebx, eax
-    ror     ebx, 17
+    ror     ebx, 17                     ; Rotate right 17 bits
     mov     esi, eax
-    ror     esi, 19
+    ror     esi, 19                     ; Rotate right 19 bits
     xor     ebx, esi
-    shr     eax, 10
-    xor     ebx, eax                    ; ebx = s1
+    shr     eax, 10                     ; Logical shift right 10 bits
+    xor     ebx, eax                    ; EBX = s1
 
-    ; W[t] = W[t-16] + s0 + W[t-7] + s1
+    ; W[t] = W[t-16] + s0 + W[t-7] + s1 (mod 2^32 via 32-bit ADD)
     mov     eax, [rdi + (rcx - 16) * 4]
     add     eax, edx
     add     eax, [rdi + (rcx - 7) * 4]
     add     eax, ebx
-    mov     [rdi + rcx * 4], eax
+    mov     [rdi + rcx * 4], eax        ; Store W[t]
 
     inc     rcx
     cmp     rcx, 64

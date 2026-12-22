@@ -1,6 +1,36 @@
 ; ==============================================================================
-; projects/08_json_parser/json_parser.asm
+; projects/08_json_parser/json_parser_unopt.asm
 ; Standalone RFC 8259 JSON Lexer & Key-Value Extractor in Pure x86-64 Assembly.
+;
+; ==============================================================================
+; CPU EXECUTION VISUALIZATION (JSON Lexer State Machine & Key-Value Pipeline)
+; ==============================================================================
+;
+;  +-------------------------------------------------------------------------+
+;  | 1. Input Selection (_start):                                            |
+;  |    SYS_READ(stdin, in_buf, 4096) -> if RAX > 0: R12 = &in_buf (NUL-term)|
+;  |                                     else:       R12 = &sample_json      |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== KEY-VALUE QUERY PIPELINE ===========================+
+;  |  For each key ("name", "version", "author", "active"):                  |
+;  |    json_find_key(RDI=R12, RSI=key):                                     |
+;  |      - Call json_skip_whitespace -> scan for '"'                        |
+;  |      - Compare key bytes vs [R13]; verify closing '"' + whitespace + ':'|
+;  |      - Return RAX = pointer to value token (or 0 if not found)          |
+;  |                                                                         |
+;  |    Value Extraction:                                                    |
+;  |      - String: json_extract_string(RAX, val_buf, 255) -> strip quotes   |
+;  |      - Int:    json_parse_int(RAX) -> RAX = RAX*10 + (digit-'0')        |
+;  |                -> print_uint64 (DIV 10 reverse-fill into num_buf[31])   |
+;  |      - Bool:   scan_lit_len until ' ' / ',' / '}' / '\n' / '\0'         |
+;  +=========================================================================+
+;                                      |
+;                                      v
+;  +-------------------------------------------------------------------------+
+;  | 2. SYS_WRITE(stdout, msg_verified) -> SYS_EXIT(0)                       |
+;  +-------------------------------------------------------------------------+
 ;
 ; Implements:
 ; - JSON Tokenizer:
@@ -331,7 +361,7 @@ json_skip_whitespace:
 ; Scans for "key_str": <value> in the JSON document
 ; ==============================================================================
 json_find_key:
-    push    rbx
+    push    rbx                         ; Preserve callee-saved RBX, R12..R14 (System V ABI)
     push    r12
     push    r13
     push    r14
@@ -340,19 +370,19 @@ json_find_key:
     mov     r13, rsi                    ; r13 = target key string
 
 .scan_doc:
-    mov     rdi, r12
-    call    json_skip_whitespace
+    mov     rdi, r12                    ; RDI = cursor
+    call    json_skip_whitespace        ; Advance RDI past spaces/tabs/CR/LF
     mov     r12, rdi
 
-    mov     al, [r12]
-    test    al, al
+    mov     al, [r12]                   ; Load next non-whitespace byte
+    test    al, al                      ; NUL terminator? (sets RFLAGS.ZF)
     jz      .not_found
 
     ; If we encounter a quote, it might be an object key
     cmp     al, '"'
     je      .check_string_key
 
-    inc     r12
+    inc     r12                         ; Advance past structural char/value
     jmp     .scan_doc
 
 .check_string_key:
@@ -361,24 +391,24 @@ json_find_key:
     mov     rsi, r13                    ; target key
 
 .cmp_key:
-    mov     al, [rdi]
-    mov     bl, [rsi]
-    cmp     bl, 0
+    mov     al, [rdi]                   ; JSON key char
+    mov     bl, [rsi]                   ; Target key char
+    cmp     bl, 0                       ; End of target key?
     je      .check_quote_match
-    cmp     al, bl
+    cmp     al, bl                      ; Characters match?
     jne     .skip_past_closing_quote
     inc     rdi
     inc     rsi
     jmp     .cmp_key
 
 .check_quote_match:
-    cmp     byte [rdi], '"'
+    cmp     byte [rdi], '"'             ; Ensure JSON key also ends here with '"'
     jne     .skip_past_closing_quote
 
     ; Key matched! Now advance past closing quote and find colon ':'
     inc     rdi
     call    json_skip_whitespace
-    cmp     byte [rdi], ':'
+    cmp     byte [rdi], ':'             ; Must be followed by ':' (distinguishes key from string value)
     jne     .skip_past_closing_quote
 
     inc     rdi                         ; Skip ':'

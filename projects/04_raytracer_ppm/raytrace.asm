@@ -3,6 +3,37 @@
 ; Description: 3D Sphere Raytracer with directional diffuse lighting in pure assembly
 ; Architecture: x86-64 Linux
 ; Assembler: NASM
+;
+; ==============================================================================
+; CPU EXECUTION VISUALIZATION (Scalar Ray-Sphere Loop & PPM File Output)
+; ==============================================================================
+;
+;  +-------------------------------------------------------------------------+
+;  | Nested Pixel Loop: R12 (Y: -160..+159) x R13 (X: -160..+159)            |
+;  | RDI -> image_buf (307,200 bytes = 320 x 320 x 3 RGB)                    |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== PER-PIXEL SHADER (.x_loop) =========================+
+;  |  1. Ray Dir:  R8 = X * 6 (dx), R9 = -Y * 6 (dy), R10 = 1000 (dz)        |
+;  |  2. Sphere Hit Test (at t = 3):                                         |
+;  |       P_x = R8 * 3, P_y = R9 * 3                                        |
+;  |       R14 = P_x^2 + P_y^2  vs  RADIUS_SQ (1,440,000)                    |
+;  |       +--[ R14 > 1,440,000 ]--> .background: [RDI] = (15, 22, 36)       |
+;  |       +--[ R14 <= 1,440,000 ]-> Diffuse Dot Product:                    |
+;  |            R15 = ((P_x * 577 + P_y * 577) >> 22) + 60                   |
+;  |            Clamp R15 to [0..255]                                        |
+;  |            [RDI] = (R15>>1, R15, R15)  [Cyan-tinted sphere]             |
+;  |  3. RDI += 3, R13++                                                     |
+;  +=========================================================================+
+;                                      |
+;                                      v
+;  +-------------------------------------------------------------------------+
+;  | Ring-3 -> Ring-0 Output:                                                |
+;  |   SYS_OPEN("render.ppm", 577, 420) -> SYS_WRITE(header, 15)             |
+;  |   -> SYS_WRITE(image_buf, 307200) -> SYS_CLOSE -> SYS_EXIT(0)           |
+;  +-------------------------------------------------------------------------+
+;
 
 ;
 ; ==============================================================================
@@ -96,21 +127,21 @@ _start:
     mov r13, -160                       ; X loop (-160 to +159)
 
 .x_loop:
-    cmp r13, 160
+    cmp r13, 160                        ; End of row (X == 160)?
     jge .next_y
 
     ; Ray direction D:
     ; dx = r13 * 6, dy = -r12 * 6 (flip Y for standard screen coordinates)
-    mov rax, r13
-    imul rax, 6
-    mov r8, rax                         ; r8 = dx
+    mov rax, r13                        ; RAX = X (-160..159)
+    imul rax, 6                         ; Signed 64-bit multiply: RAX = X * 6
+    mov r8, rax                         ; R8 = dx
 
-    mov rax, r12
-    neg rax
-    imul rax, 6
-    mov r9, rax                         ; r9 = dy
+    mov rax, r12                        ; RAX = Y
+    neg rax                             ; Two's complement negate: RAX = -Y
+    imul rax, 6                         ; RAX = -Y * 6
+    mov r9, rax                         ; R9 = dy
 
-    mov r10, 1000                       ; r10 = dz
+    mov r10, 1000                       ; R10 = dz
 
     ; Check if ray intersects sphere:
     ; Ray: P(t) = (dx*t, dy*t, dz*t) / 1000
@@ -118,18 +149,18 @@ _start:
     ; P_x = dx * 3, P_y = dy * 3
     ; Distance squared from sphere center (0, 0): dist_sq = P_x^2 + P_y^2
     mov rax, r8
-    imul rax, 3
-    imul rax, rax
-    mov r14, rax                        ; r14 = P_x^2
+    imul rax, 3                         ; P_x = dx * 3
+    imul rax, rax                       ; P_x^2
+    mov r14, rax                        ; R14 = P_x^2
 
     mov rax, r9
-    imul rax, 3
-    imul rax, rax
-    add r14, rax                        ; r14 = P_x^2 + P_y^2
+    imul rax, 3                         ; P_y = dy * 3
+    imul rax, rax                       ; P_y^2
+    add r14, rax                        ; R14 = dist_sq = P_x^2 + P_y^2 (updates RFLAGS)
 
     ; If dist_sq > RADIUS_SQ, ray misses sphere -> Background color (Dark Slate)
-    cmp r14, RADIUS_SQ
-    jg .background
+    cmp r14, RADIUS_SQ                  ; Compare against 1,440,000
+    jg .background                      ; Signed > -> miss
 
     ; HIT! Compute diffuse shading
     ; Normal vector at hit point approx:
@@ -139,34 +170,34 @@ _start:
     ; Dot product with light (LIGHT_X, LIGHT_Y, LIGHT_Z):
     ; diffuse = (N_x * LIGHT_X + N_y * LIGHT_Y + N_z * LIGHT_Z)
     mov rax, r8
-    imul rax, 3
-    imul rax, LIGHT_X
+    imul rax, 3                         ; N_x
+    imul rax, LIGHT_X                   ; N_x * 577
     mov r15, rax
 
     mov rax, r9
-    imul rax, 3
-    imul rax, LIGHT_Y
-    add r15, rax
+    imul rax, 3                         ; N_y
+    imul rax, LIGHT_Y                   ; N_y * 577
+    add r15, rax                        ; R15 = N_x*577 + N_y*577
 
     ; Normalize intensity to 0..255
-    sar r15, 22                         ; scale down
-    add r15, 60                         ; ambient light base
-    cmp r15, 0
+    sar r15, 22                         ; Arithmetic shift right by 22 bits (signed divide by 2^22)
+    add r15, 60                         ; Add ambient light base (+60)
+    cmp r15, 0                          ; Clamp lower bound to 0
     jge .check_max
     xor r15, r15
 .check_max:
-    cmp r15, 255
+    cmp r15, 255                        ; Clamp upper bound to 255
     jle .store_color
     mov r15, 255
 
 .store_color:
     ; Cyan-tinted shaded sphere: Red = intensity/2, Green = intensity, Blue = intensity
     mov rax, r15
-    shr rax, 1
-    mov [rdi], al                       ; Red
-    mov [rdi + 1], r15b                 ; Green
-    mov [rdi + 2], r15b                 ; Blue
-    add rdi, 3
+    shr rax, 1                          ; Logical shift right by 1 (unsigned intensity / 2)
+    mov [rdi], al                       ; Red byte
+    mov [rdi + 1], r15b                 ; Green byte (low 8 bits of R15)
+    mov [rdi + 2], r15b                 ; Blue byte
+    add rdi, 3                          ; Advance RGB pixel pointer by 3 bytes
     jmp .next_x
 
 .background:
@@ -177,11 +208,11 @@ _start:
     add rdi, 3
 
 .next_x:
-    inc r13
+    inc r13                             ; X++
     jmp .x_loop
 
 .next_y:
-    inc r12
+    inc r12                             ; Y++
     jmp .y_loop
 
 .done_render:

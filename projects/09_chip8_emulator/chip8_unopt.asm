@@ -1,6 +1,38 @@
 ; ==============================================================================
-; projects/09_chip8_emulator/chip8.asm
+; projects/09_chip8_emulator/chip8_unopt.asm
 ; Complete CHIP-8 Virtual Machine & CPU Interpreter in Pure x86-64 Assembly.
+;
+; ==============================================================================
+; CPU EXECUTION VISUALIZATION (CHIP-8 Fetch-Decode-Execute & XOR Framebuffer)
+; ==============================================================================
+;
+;  +-------------------------------------------------------------------------+
+;  | 1. chip8_init: Zero ram[4096] + display[2048] + V[16] via REP STOSB     |
+;  |                Copy 80B font_sprites -> ram[0x000..0x04F], PC = 0x200   |
+;  |                Copy demo_rom -> ram[0x200..]                            |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== FETCH-DECODE-EXECUTE (chip8_step x 9) ==============+
+;  |  FETCH:  BX = (ram[PC] << 8) | ram[PC+1]  (Big-Endian 16-bit opcode)    |
+;  |          PC += 2                                                        |
+;  |  DECODE: DX = BX & 0xF000 (top nibble dispatch)                         |
+;  |    +-- 0x00E0 (CLS)  -> REP STOSB display[0..2047] = 0                  |
+;  |    +-- 0x1nnn (JP)   -> PC = BX & 0x0FFF                                |
+;  |    +-- 0x6xkk (LD)   -> V[x] = kk                                       |
+;  |    +-- 0x7xkk (ADD)  -> V[x] += kk                                      |
+;  |    +-- 0xAnnn (LD I) -> I = BX & 0x0FFF                                 |
+;  |    +-- 0xDxyn (DRW)  -> For row=0..n-1, col=0..7:                       |
+;  |                           BT sprite_byte, (7-col); if CF=1:             |
+;  |                           idx = (Y+row)*64 + (X+col)                    |
+;  |                           if display[idx]==1: VF=1; display[idx] ^= 1   |
+;  +=========================================================================+
+;                                      |
+;                                      v
+;  +-------------------------------------------------------------------------+
+;  | 2. chip8_render_display: 32 rows -> render_row_buf ('#'/' ') + '\n'     |
+;  |    -> 32 x SYS_WRITE(stdout, render_row_buf, 65) -> SYS_EXIT(0)         |
+;  +-------------------------------------------------------------------------+
 ;
 ; Virtual Machine Specs:
 ; - 4096 bytes RAM (ROM loads at 0x200, 0x000-0x1FF contains default 4x5 font sprites)
@@ -230,15 +262,15 @@ chip8_step:
     push    r13
 
     ; Fetch opcode: RAM[PC] and RAM[PC+1] (Big Endian)
-    movzx   r12, word [rel register_pc]
-    lea     rsi, [rel ram]
-    movzx   ax, byte [rsi + r12]
-    shl     ax, 8
-    mov     al, byte [rsi + r12 + 1]
-    mov     bx, ax                      ; bx = 16-bit opcode
+    movzx   r12, word [rel register_pc] ; Zero-extend 16-bit PC into 64-bit R12
+    lea     rsi, [rel ram]              ; RSI = base of 4KB VM RAM
+    movzx   ax, byte [rsi + r12]        ; Load high byte RAM[PC]
+    shl     ax, 8                       ; Shift to bits [15:8]
+    mov     al, byte [rsi + r12 + 1]    ; Load low byte RAM[PC+1] into bits [7:0]
+    mov     bx, ax                      ; BX = 16-bit big-endian opcode
 
     ; Advance PC by 2
-    add     r12w, 2
+    add     r12w, 2                     ; Increment 16-bit PC
     mov     [rel register_pc], r12w
 
     ; --------------------------------------------------------------------------
@@ -246,7 +278,7 @@ chip8_step:
     ; High nibble in bh & 0xF0 determines instruction group
     ; --------------------------------------------------------------------------
     mov     dx, bx
-    and     dx, 0xF000
+    and     dx, 0xF000                  ; Isolate top 4-bit opcode group
 
     cmp     dx, 0x0000
     je      .op_0xxx

@@ -3,11 +3,32 @@
 ; AVX2 SIMD-Accelerated RFC 8259 JSON Lexer & Key Extractor
 ; Uses vpcmpeqb + vpmovmskb + tzcnt to scan 32 bytes/iter for '"' and '\0'.
 ; ==============================================================================
-; Byte-by-Byte AVX2 Structural Bitmask Diagram:
-;   Input 32B : {  "  n  a  m  e  "  :  "  A  s  s ...
-;   vpcmpeqb  : 00 FF 00 00 00 00 FF 00 FF 00 00 00 ...
-;   vpmovmskb : bitmask EDX -> bit 1, bit 6, bit 8 set!
-;   tzcnt     : extracts exact byte offset of next '"' in 1 cycle, blsr clears it
+; CPU EXECUTION VISUALIZATION (AVX2 32-Byte Structural Scan + BMI1 TZCNT/BLSR)
+; ==============================================================================
+;
+;  Byte-by-Byte AVX2 Structural Bitmask Diagram:
+;    Input 32B : {  "  n  a  m  e  "  :  "  A  s  s ...
+;    vpcmpeqb  : 00 FF 00 00 00 00 FF 00 FF 00 00 00 ...
+;    vpmovmskb : bitmask EDX -> bit 1, bit 6, bit 8 set!
+;    tzcnt     : extracts exact byte offset of next '"' in 1 cycle, blsr clears it
+;
+;  +-------------------------------------------------------------------------+
+;  | Hoist YMM14 = 32 x '"', YMM15 = 32 x '\0'                               |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== 32-BYTE SIMD SCAN (.avx_scan) ======================+
+;  |  VMOVDQU   YMM0, [R12]         (unaligned 32-byte load; +32B guard)     |
+;  |  VPCMPEQB  YMM1, YMM0, YMM14   (EDX = 32-bit mask of '"' positions)     |
+;  |  VPCMPEQB  YMM2, YMM0, YMM15   (ECX = 32-bit mask of '\0' positions)    |
+;  |  EAX = EDX | ECX               (if EAX == 0 -> R12 += 32, loop!)        |
+;  |                                                                         |
+;  |  .bit_loop (while EAX != 0):                                            |
+;  |    TZCNT ESI, EAX  -> index (0..31) of first '"' or '\0'                |
+;  |    BT    ECX, ESI  -> CF=1 if '\0' (end of JSON -> return 0)            |
+;  |    Compare key at [R12+RSI+1] vs [R13]; verify '"' + ws + ':'           |
+;  |    BLSR  EAX, EAX  -> BMI1: EAX &= (EAX - 1), clears lowest set bit!    |
+;  +=========================================================================+
 ; ==============================================================================
 
 %include "../../lib/io.inc"
@@ -188,27 +209,27 @@ json_find_key_avx2:
     vpxor   ymm15, ymm15, ymm15
 
 .avx_scan:
-    vmovdqu ymm0, [r12]
-    vpcmpeqb ymm1, ymm0, ymm14          ; mask of '"'
-    vpcmpeqb ymm2, ymm0, ymm15          ; mask of '\0'
-    vpmovmskb edx, ymm1
-    vpmovmskb ecx, ymm2
+    vmovdqu ymm0, [r12]                 ; Unaligned 32-byte load from JSON buffer
+    vpcmpeqb ymm1, ymm0, ymm14          ; YMM1[i] = 0xFF where byte == '"'
+    vpcmpeqb ymm2, ymm0, ymm15          ; YMM2[i] = 0xFF where byte == '\0'
+    vpmovmskb edx, ymm1                 ; EDX = 32-bit bitmask of '"' offsets
+    vpmovmskb ecx, ymm2                 ; ECX = 32-bit bitmask of '\0' offsets
 
     ; Combine '"' and '\0' masks so we stop at the first NUL if no '"' precedes it
     mov eax, edx
-    or  eax, ecx
-    jz .next_32
+    or  eax, ecx                        ; EAX = combined bitmask (updates RFLAGS.ZF)
+    jz .next_32                         ; Neither '"' nor '\0' in this 32B chunk
 
 .bit_loop:
-    tzcnt esi, eax                      ; index of first '"' or '\0'
-    bt  ecx, esi                        ; is it '\0'?
-    jc .not_found
+    tzcnt esi, eax                      ; BMI1: ESI = trailing zero count = index of lowest set bit
+    bt  ecx, esi                        ; Bit Test: sets RFLAGS.CF = bit[ESI] of ECX ('\0' mask)
+    jc .not_found                       ; CF=1 -> hit '\0' before any matching key
 
     ; It's '"' at r12 + rsi: check if key matches at r12 + rsi + 1
-    lea rdi, [r12 + rsi + 1]
-    xor r8, r8
+    lea rdi, [r12 + rsi + 1]            ; RDI = first char inside quotes
+    xor r8, r8                          ; R8 = key index
 .cmp_key:
-    cmp r8, rbx
+    cmp r8, rbx                         ; Compared all key_len bytes?
     je .check_close_quote
     mov r9b, [rdi + r8]
     cmp r9b, [r13 + r8]
@@ -217,7 +238,7 @@ json_find_key_avx2:
     jmp .cmp_key
 
 .check_close_quote:
-    cmp byte [rdi + rbx], '"'
+    cmp byte [rdi + rbx], '"'           ; Key must end with '"'
     jne .next_bit
 
     ; Skip closing '"', whitespace, and ':'
@@ -234,7 +255,7 @@ json_find_key_avx2:
     je .adv_ws
     cmp r9b, ':'
     je .adv_ws
-    mov rax, rdi
+    mov rax, rdi                        ; Return pointer to start of JSON value
     jmp .ret
 
 .adv_ws:
@@ -242,11 +263,11 @@ json_find_key_avx2:
     jmp .skip_ws_colon
 
 .next_bit:
-    blsr eax, eax                       ; clear lowest set bit (BMI1)
-    jnz .bit_loop
+    blsr eax, eax                       ; BMI1: Reset lowest set bit (EAX = EAX & (EAX - 1)), sets ZF
+    jnz .bit_loop                       ; More '"' bits in this 32B chunk?
 
 .next_32:
-    add r12, 32
+    add r12, 32                         ; Advance JSON cursor by 32 bytes
     jmp .avx_scan
 
 .not_found:

@@ -2,6 +2,32 @@
 ; projects/06_sha256_hasher/sha256_opt.asm
 ; Optimized x86-64 SHA-256 (AVX2 Big-Endian Byte-Swap + BMI2 RORX + Unrolled)
 ; ==============================================================================
+; CPU EXECUTION VISUALIZATION (AVX2 BSWAP + BMI2 RORX + Unrolled 8-Reg Window)
+; ==============================================================================
+;
+;  +-------------------------------------------------------------------------+
+;  | 1. Init: VMOVDQU YMM0, [init_H] -> VMOVDQA [state_H], YMM0 (1 store!)   |
+;  | 2. Pad message into padded_msg (64-byte blocks + 0x80 + 64-bit BE len)  |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== 64-BYTE BLOCK LOOP (.block_loop) ===================+
+;  |  A. AVX2 Byte-Swap W[0..15]:                                            |
+;  |       VMOVDQU YMM0=[block+0..31], YMM1=[block+32..63]                   |
+;  |       VPSHUFB YMM0/1, bswap_mask -> VMOVDQA [W_schedule]                |
+;  |  B. BMI2 W[16..63] Expansion (RORX avoids EFLAGS dependency stalls):    |
+;  |       RORX EDX, EAX, 7 ^ RORX EBX, EAX, 18 ^ SHR EAX, 3  -> s0          |
+;  |       RORX EBX, EAX, 17^ RORX ESI, EAX, 19 ^ SHR EAX, 10 -> s1          |
+;  |  C. 64 Unrolled Compression Rounds (%rep 8 x 8 rounds):                 |
+;  |       Register window rotates at assemble time (r8d..r15d) -> 0 MOVs!   |
+;  |       SHA256_ROUND uses RORX (non-destructive 3-operand rotate)         |
+;  +=========================================================================+
+;                                      |
+;                                      v
+;  +-------------------------------------------------------------------------+
+;  | 3. VZEROUPPER -> hex_chars[R8] nibble lookup -> WRITE_FD -> EXIT_CODE 0 |
+;  +-------------------------------------------------------------------------+
+;
 ; Byte-by-Byte 64-Byte SHA-256 Block & Padding Layout (FIPS 180-4):
 ;   [0..L-1]      : Message bytes (L bytes)
 ;   [L]           : 0x80 (1-bit '1' followed by 7 '0' bits)
@@ -173,36 +199,36 @@ _start:
     jz .done_blocks
 
     ; 1. Load & Big-Endian swap W[0..15] in 2 AVX2 instructions!
-    vmovdqu ymm0, [r15]
-    vmovdqu ymm1, [r15 + 32]
-    vpshufb ymm0, ymm0, ymm15
-    vpshufb ymm1, ymm1, ymm15
-    vmovdqa [rel W_schedule], ymm0
-    vmovdqa [rel W_schedule + 32], ymm1
+    vmovdqu ymm0, [r15]                 ; Load bytes [0..31] of 64-byte block
+    vmovdqu ymm1, [r15 + 32]            ; Load bytes [32..63] of 64-byte block
+    vpshufb ymm0, ymm0, ymm15           ; Byte-swap 8 x 32-bit dwords in parallel
+    vpshufb ymm1, ymm1, ymm15           ; Byte-swap remaining 8 x 32-bit dwords
+    vmovdqa [rel W_schedule], ymm0      ; Store W[0..7] (32-byte aligned)
+    vmovdqa [rel W_schedule + 32], ymm1 ; Store W[8..15]
 
     ; 2. Expand W[16..63] with BMI2 RORX
-    lea rdi, [rel W_schedule]
-    mov rcx, 16
+    lea rdi, [rel W_schedule]           ; RDI = base of W[0..63]
+    mov rcx, 16                         ; RCX = t (16..63)
 .expand_w:
-    mov  eax, [rdi + (rcx - 15) * 4]
-    rorx edx, eax, 7
-    rorx ebx, eax, 18
+    mov  eax, [rdi + (rcx - 15) * 4]    ; Load W[t-15]
+    rorx edx, eax, 7                    ; BMI2: EDX = ROR(EAX, 7) without clobbering EAX or RFLAGS
+    rorx ebx, eax, 18                   ; BMI2: EBX = ROR(EAX, 18)
     xor  edx, ebx
-    shr  eax, 3
-    xor  edx, eax                       ; s0
+    shr  eax, 3                         ; EAX = W[t-15] >> 3
+    xor  edx, eax                       ; EDX = s0
 
-    mov  eax, [rdi + (rcx - 2) * 4]
-    rorx ebx, eax, 17
-    rorx esi, eax, 19
+    mov  eax, [rdi + (rcx - 2) * 4]     ; Load W[t-2]
+    rorx ebx, eax, 17                   ; BMI2: EBX = ROR(EAX, 17)
+    rorx esi, eax, 19                   ; BMI2: ESI = ROR(EAX, 19)
     xor  ebx, esi
-    shr  eax, 10
-    xor  ebx, eax                       ; s1
+    shr  eax, 10                        ; EAX = W[t-2] >> 10
+    xor  ebx, eax                       ; EBX = s1
 
-    mov  eax, [rdi + (rcx - 16) * 4]
-    add  eax, edx
-    add  eax, [rdi + (rcx - 7) * 4]
-    add  eax, ebx
-    mov  [rdi + rcx * 4], eax
+    mov  eax, [rdi + (rcx - 16) * 4]    ; W[t-16]
+    add  eax, edx                       ; + s0
+    add  eax, [rdi + (rcx - 7) * 4]     ; + W[t-7]
+    add  eax, ebx                       ; + s1
+    mov  [rdi + rcx * 4], eax           ; Store W[t]
     inc  rcx
     cmp  rcx, 64
     jne  .expand_w

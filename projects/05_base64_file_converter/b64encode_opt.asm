@@ -4,6 +4,35 @@
 ;              Encodes 24 input bytes -> 32 Base64 chars per loop iteration
 ;              with 48 KB I/O buffering and scalar tail padding.
 ; ==============================================================================
+; CPU EXECUTION VISUALIZATION (AVX2 24-Byte -> 32-Char SIMD Pipeline)
+; ==============================================================================
+;
+;  +-------------------------------------------------------------------------+
+;  | Hoisted Constants in YMM8..YMM15 (zero memory loads inside .avx2_loop)  |
+;  | 48 KB in_buf -> 64 KB out_buf (16x larger I/O buffer reduces syscalls)   |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== AVX2 24B -> 32B LOOP (.avx2_loop) ==================+
+;  |  1. Load 24B: VMOVDQU XMM0, [RSI] + VINSERTI128 YMM0, YMM0, [RSI+12], 1 |
+;  |  2. Shuffle:  VPSHUFB YMM0, YMM0, YMM8  ([b0,b1,b2] -> [b1,b0,b2,b1])   |
+;  |  3. Bit-Split into 32 x 6-bit indices [0..63]:                          |
+;  |       YMM1 = (YMM0 & mask_t0) * mul_t0  (VPMULHUW -> c0, c2)            |
+;  |       YMM2 = (YMM0 & mask_t1) * mul_t1  (VPMULLW  -> c1, c3)            |
+;  |       YMM0 = YMM1 | YMM2                                                |
+;  |  4. Branchless ASCII Lookup (no memory gather!):                        |
+;  |       YMM1 = VPSUBUSB(YMM0, 51) + ((26 > YMM0) ? 13 : 0)                |
+;  |       YMM1 = VPSHUFB(lut_offsets, YMM1)                                 |
+;  |       YMM0 = VPADDB(YMM0, YMM1)  --> 32 valid Base64 ASCII chars!       |
+;  |  5. Store: VMOVDQU [RDI], YMM0; RSI+=24, RDI+=32, R8+=32, RCX-=24       |
+;  +=========================================================================+
+;                                      | (RCX < 24)
+;                                      v
+;  +-------------------------------------------------------------------------+
+;  | .scalar_triplet_loop (3B->4B) -> .handle_tail ('=' pad) -> SYS_WRITE    |
+;  | .close_all: VZEROUPPER -> SYS_CLOSE(in_fd, out_fd) -> EXIT(0)           |
+;  +-------------------------------------------------------------------------+
+;
 ; Byte-by-Byte 32-Bit Pack Layout (after vpshufb):
 ;   Input 3 bytes : [ b0 ][ b1 ][ b2 ]
 ;   Shuffled DWORD: [ b1 ][ b0 ][ b2 ][ b1 ]  (little-endian: b1=LSB, b1=MSB)
@@ -97,36 +126,36 @@ _start:
     xor r8, r8                          ; output byte counter
 
 .avx2_loop:
-    cmp rcx, 24
-    jl .scalar_triplet_loop
+    cmp rcx, 24                         ; At least 24 input bytes remaining?
+    jl .scalar_triplet_loop             ; Handle < 24 bytes with scalar tail loop
 
     ; Load 12 bytes into low 128-bit lane, 12 bytes into high 128-bit lane
-    vmovdqu xmm0, [rsi]
-    vinserti128 ymm0, ymm0, [rsi + 12], 1
+    vmovdqu xmm0, [rsi]                 ; Low 128-bit lane = bytes [0..15] (uses 0..11)
+    vinserti128 ymm0, ymm0, [rsi + 12], 1 ; High 128-bit lane = bytes [12..27] (uses 12..23)
 
     ; Permute [b0, b1, b2] -> [b1, b0, b2, b1] per 32-bit dword
-    vpshufb ymm0, ymm0, ymm8
+    vpshufb ymm0, ymm0, ymm8            ; Parallel in-lane byte shuffle (32 bytes)
 
     ; Extract 4 x 6-bit indices per dword
-    vpand    ymm1, ymm0, ymm9
-    vpmulhuw ymm1, ymm1, ymm10
-    vpand    ymm2, ymm0, ymm11
-    vpmullw  ymm2, ymm2, ymm12
-    vpor     ymm0, ymm1, ymm2           ; ymm0 = 32 x 6-bit indices [0..63]
+    vpand    ymm1, ymm0, ymm9           ; Isolate bits for c0 and c2
+    vpmulhuw ymm1, ymm1, ymm10          ; Unsigned high-word multiply shifts c0/c2 into byte position
+    vpand    ymm2, ymm0, ymm11          ; Isolate bits for c1 and c3
+    vpmullw  ymm2, ymm2, ymm12          ; Low-word multiply shifts c1/c3 into byte position
+    vpor     ymm0, ymm1, ymm2           ; YMM0 = 32 packed 6-bit indices [0..63]
 
     ; Branchless 6-bit index -> Base64 ASCII mapping
-    vpsubusb ymm1, ymm0, ymm13          ; saturate(idx - 51)
-    vpcmpgtb ymm2, ymm14, ymm0          ; (26 > idx) ? 0xFF : 0
-    vpand    ymm2, ymm2, [rel vec_13]   ; 13 if idx < 26 else 0
-    vpaddb   ymm1, ymm1, ymm2           ; LUT index
-    vpshufb  ymm1, ymm15, ymm1          ; ASCII offset
-    vpaddb   ymm0, ymm0, ymm1           ; ASCII Base64 chars
+    vpsubusb ymm1, ymm0, ymm13          ; Unsigned saturating sub: max(idx - 51, 0)
+    vpcmpgtb ymm2, ymm14, ymm0          ; Signed byte compare: (26 > idx) ? 0xFF : 0x00
+    vpand    ymm2, ymm2, [rel vec_13]   ; 13 if idx in [0..25] ('A'..'Z'), else 0
+    vpaddb   ymm1, ymm1, ymm2           ; YMM1 = LUT index (0..13)
+    vpshufb  ymm1, ymm15, ymm1          ; Parallel 16-entry LUT lookup for ASCII delta
+    vpaddb   ymm0, ymm0, ymm1           ; YMM0 = 32 valid Base64 ASCII bytes
 
-    vmovdqu [rdi], ymm0
-    add rsi, 24
-    add rdi, 32
-    add r8, 32
-    sub rcx, 24
+    vmovdqu [rdi], ymm0                 ; Unaligned 32-byte store to out_buf
+    add rsi, 24                         ; Advance input ptr by 24 bytes
+    add rdi, 32                         ; Advance output ptr by 32 bytes
+    add r8, 32                          ; output_len += 32
+    sub rcx, 24                         ; remaining -= 24
     jmp .avx2_loop
 
 .scalar_triplet_loop:

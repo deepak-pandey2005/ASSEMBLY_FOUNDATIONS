@@ -3,6 +3,34 @@
 ; Description: 16-bit stereo PCM audio synthesizer with decay envelope in pure assembly
 ; Architecture: x86-64 Linux
 ; Assembler: NASM
+;
+; ==============================================================================
+; CPU EXECUTION VISUALIZATION (PCM Synthesis Loop & RIFF/WAVE File I/O)
+; ==============================================================================
+;
+;  +-------------------------------------------------------------------------+
+;  | _start: RDI = &pcm_buffer[0], RCX = 0 (frame index 0..88199)            |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== SYNTHESIS LOOP (.synth_loop) =======================+
+;  |  1. Envelope: R8 = (14000 * (88200 - RCX)) / 88200  (unsigned DIV RBX)  |
+;  |  2. Left Ch:  RDX = RCX % 100 (DIV RBX=100) -> R9W = (RDX<50)?+8000:-8000|
+;  |  3. Right Ch: RDX = RCX % 67  (DIV RBX=67)  -> R10W= (RDX<33)?+6000:-6000|
+;  |  4. Scale:    MOVSX EAX, R9W -> IMUL EAX, R8D -> CDQ -> IDIV 14000      |
+;  |               [RDI+0] = AX (Left 16-bit), [RDI+2] = AX (Right 16-bit)   |
+;  |  5. Advance:  RDI += 4 bytes (1 stereo frame), RCX++                    |
+;  +=========================================================================+
+;                                      | (RCX == 88200)
+;                                      v
+;  +-------------------------------------------------------------------------+
+;  | Ring-3 -> Ring-0 File I/O:                                              |
+;  |   SYS_OPEN(2, "output.wav", O_CREAT|O_WRONLY|O_TRUNC, 0644) -> [fd]     |
+;  |   SYS_WRITE(1, [fd], wav_header, 44)                                    |
+;  |   SYS_WRITE(1, [fd], pcm_buffer, 352800)                                |
+;  |   SYS_CLOSE(3, [fd]) -> SYS_WRITE(stdout) -> SYS_EXIT(60, 0)            |
+;  +-------------------------------------------------------------------------+
+;
 
 ;
 ; ==============================================================================
@@ -92,37 +120,37 @@ _start:
     xor rcx, rcx                        ; frame index = 0
 
 .synth_loop:
-    cmp rcx, TOTAL_FRAMES
-    jge .done_synth
+    cmp rcx, TOTAL_FRAMES               ; Compare frame index vs 88,200 (updates RFLAGS)
+    jge .done_synth                     ; Exit loop when RCX >= 88,200
 
     ; Calculate linear decay factor: amp = 16000 * (TOTAL_FRAMES - rcx) / TOTAL_FRAMES
-    mov rax, TOTAL_FRAMES
-    sub rax, rcx
-    imul rax, 14000
-    xor rdx, rdx
-    mov rbx, TOTAL_FRAMES
-    div rbx                             ; rax = current amplitude (0..14000)
-    mov r8, rax                         ; r8 = amp
+    mov rax, TOTAL_FRAMES               ; RAX = 88,200
+    sub rax, rcx                        ; RAX = remaining frames
+    imul rax, 14000                     ; RAX = remaining * 14000 (signed 64-bit imul)
+    xor rdx, rdx                        ; Clear RDX for 128-bit dividend RDX:RAX
+    mov rbx, TOTAL_FRAMES               ; RBX = divisor (88,200)
+    div rbx                             ; Unsigned RDX:RAX / RBX -> RAX = amp (0..14000)
+    mov r8, rax                         ; R8 = envelope amplitude
 
     ; Left Channel: 440 Hz Square Wave (Period = 100)
-    mov rax, rcx
-    xor rdx, rdx
-    mov rbx, 100
-    div rbx                             ; rdx = rcx % 100
-    cmp rdx, 50
+    mov rax, rcx                        ; RAX = frame index
+    xor rdx, rdx                        ; Clear RDX before DIV
+    mov rbx, 100                        ; Period = 100 samples
+    div rbx                             ; RDX = frame % 100
+    cmp rdx, 50                         ; First half of duty cycle?
     jl .left_high
-    mov r9w, -8000                      ; Negative phase
+    mov r9w, -8000                      ; Negative phase (16-bit signed)
     jmp .compute_right
 .left_high:
-    mov r9w, 8000                       ; Positive phase
+    mov r9w, 8000                       ; Positive phase (16-bit signed)
 
 .compute_right:
     ; Right Channel: 660 Hz (Period = 67)
     mov rax, rcx
     xor rdx, rdx
-    mov rbx, 67
-    div rbx                             ; rdx = rcx % 67
-    cmp rdx, 33
+    mov rbx, 67                         ; Period = 67 samples
+    div rbx                             ; RDX = frame % 67
+    cmp rdx, 33                         ; First half of duty cycle?
     jl .right_high
     mov r10w, -6000
     jmp .store_frame
@@ -131,54 +159,54 @@ _start:
 
 .store_frame:
     ; Scale with envelope decay: sample = (phase * amp) / 14000
-    movsx eax, r9w
+    movsx eax, r9w                      ; Sign-extend 16-bit R9W into 32-bit EAX
+    imul eax, r8d                       ; EAX = phase * amp (32-bit signed)
+    cdq                                 ; Sign-extend EAX into EDX:EAX for signed IDIV
+    mov ebx, 14000                      ; Divisor = 14000 (zero-extends RBX)
+    idiv ebx                            ; Signed EDX:EAX / EBX -> EAX = scaled sample
+    mov [rdi], ax                       ; Store 16-bit Left channel PCM sample
+
+    movsx eax, r10w                     ; Sign-extend 16-bit R10W into 32-bit EAX
     imul eax, r8d
-    cdq
+    cdq                                 ; Sign-extend EAX into EDX:EAX
     mov ebx, 14000
     idiv ebx
-    mov [rdi], ax                       ; Left channel 16-bit sample
+    mov [rdi + 2], ax                   ; Store 16-bit Right channel PCM sample
 
-    movsx eax, r10w
-    imul eax, r8d
-    cdq
-    mov ebx, 14000
-    idiv ebx
-    mov [rdi + 2], ax                   ; Right channel 16-bit sample
-
-    add rdi, 4                          ; Next stereo frame (4 bytes)
-    inc rcx
+    add rdi, 4                          ; Advance pointer by 1 stereo frame (4 bytes)
+    inc rcx                             ; frame++
     jmp .synth_loop
 
 .done_synth:
     ; --------------------------------------------------------------------------
     ; 2. WRITE WAV FILE TO DISK: sys_open("output.wav", O_CREAT|O_WRONLY|O_TRUNC, 0644)
     ; --------------------------------------------------------------------------
-    mov rax, 2                          ; sys_open
-    lea rdi, [filename]
-    mov rsi, 577                        ; O_CREAT | O_WRONLY | O_TRUNC
-    mov rdx, 420                        ; 0644 permissions
-    syscall
+    mov rax, 2                          ; RAX = 2 (Linux sys_open)
+    lea rdi, [filename]                 ; RDI = "output.wav"
+    mov rsi, 577                        ; RSI = O_CREAT(64)|O_WRONLY(1)|O_TRUNC(512) = 577
+    mov rdx, 420                        ; RDX = 0644 octal = 420 decimal
+    syscall                             ; Ring-3 -> Ring-0: open/create file, RAX = fd
 
-    cmp rax, 0
+    cmp rax, 0                          ; Negative return = -errno
     jl .error
-    mov [fd], rax
+    mov [fd], rax                       ; Save file descriptor
 
     ; Write Header
-    mov rax, 1                          ; sys_write
+    mov rax, 1                          ; RAX = 1 (sys_write)
     mov rdi, [fd]
-    lea rsi, [wav_header]
+    lea rsi, [wav_header]               ; 44-byte RIFF/WAVE header
     mov rdx, wav_hdr_len
     syscall
 
     ; Write Audio Buffer
     mov rax, 1                          ; sys_write
     mov rdi, [fd]
-    lea rsi, [pcm_buffer]
+    lea rsi, [pcm_buffer]               ; 352,800 bytes of interleaved 16-bit stereo PCM
     mov rdx, TOTAL_PCM_DATA
     syscall
 
     ; Close File
-    mov rax, 3                          ; sys_close
+    mov rax, 3                          ; RAX = 3 (sys_close)
     mov rdi, [fd]
     syscall
 
@@ -190,8 +218,8 @@ _start:
     syscall
 
     ; Clean Exit
-    mov rax, 60
-    xor rdi, rdi
+    mov rax, 60                         ; sys_exit
+    xor rdi, rdi                        ; exit code 0
     syscall
 
 .error:

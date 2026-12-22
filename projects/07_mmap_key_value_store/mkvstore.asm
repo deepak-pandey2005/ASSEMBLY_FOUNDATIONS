@@ -2,6 +2,39 @@
 ; projects/07_mmap_key_value_store/mkvstore.asm
 ; Standalone Persistent Memory-Mapped Key-Value Store in Pure x86-64 Assembly.
 ;
+; ==============================================================================
+; CPU EXECUTION VISUALIZATION (Zero-Copy Page-Cache MMAP & Slot Scan)
+; ==============================================================================
+;
+;  ELF Entry Stack: [RSP]=argc, [RSP+8]=argv[0], [RSP+16]=cmd, [RSP+24]=key
+;
+;  +-------------------------------------------------------------------------+
+;  | 1. Ring-3 -> Ring-0 File & Page-Table Setup:                            |
+;  |    SYS_OPEN(2, "data.mkv", O_RDWR|O_CREAT, 0644) -> [db_fd]             |
+;  |    SYS_FTRUNCATE(77, db_fd, 4112) -> ensure 4,112-byte backing file     |
+;  |    SYS_MMAP(9, NULL, 4112, PROT_R|W, MAP_SHARED, db_fd, 0) -> [mmap_ptr]|
+;  |    (Kernel maps page-cache pages directly into process virtual memory)  |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== ZERO-COPY MAPPED MEMORY LAYOUT =====================+
+;  | [mmap_ptr + 0..15]  Header: "SMKV" (4B) | ver=1 (4B) | max_slots=64 (8B)|
+;  | [mmap_ptr + 16..4111] 64 Slots x 64 Bytes each:                         |
+;  |   +--------+-----------------------+----------------------------------+ |
+;  |   | status | key[31] (NUL-padded)  | value[32] (NUL-padded)           | |
+;  |   |  1 B   |       31 bytes        |          32 bytes                | |
+;  |   +--------+-----------------------+----------------------------------+ |
+;  +=========================================================================+
+;                                      |
+;          +---------------------------+---------------------------+
+;          |                           |                           |
+;          v                           v                           v
+;     .exec_set                   .exec_get                   .exec_dump
+;   Scan 64 slots for           Scan active slots           Print all slots
+;   matching key or 1st         via str_eq(RDI,RSI)         where [R12]==1
+;   free slot -> REP STOSB      -> SYS_WRITE(val)           -> SYS_MUNMAP
+;   -> SYS_MSYNC(MS_SYNC)                                   -> SYS_CLOSE
+;
 ; Implements:
 ; - File creation & sizing via sys_open, sys_ftruncate
 ; - Zero-copy memory mapping via sys_mmap (MAP_SHARED) & sys_msync
@@ -190,34 +223,34 @@ _start:
     js      .error_close
 
     ; 3. Memory-map the database file: mmap(NULL, TOTAL_DB_SIZE, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0)
-    mov     rax, SYS_MMAP
-    xor     rdi, rdi                    ; NULL (kernel chooses virtual address)
-    mov     rsi, TOTAL_DB_SIZE          ; Length
-    mov     rdx, PROT_READ | PROT_WRITE ; Prot
-    mov     r10, MAP_SHARED             ; Flags
-    mov     r8, [rel db_fd]             ; FD
-    xor     r9, r9                      ; Offset 0
-    syscall
+    mov     rax, SYS_MMAP               ; RAX = 9 (sys_mmap)
+    xor     rdi, rdi                    ; RDI = NULL (kernel chooses virtual address)
+    mov     rsi, TOTAL_DB_SIZE          ; RSI = 4,112 bytes
+    mov     rdx, PROT_READ | PROT_WRITE ; RDX = 0x3 (read/write page protection)
+    mov     r10, MAP_SHARED             ; R10 = 0x1 (dirty pages write back to file; R10=arg4 in syscall ABI)
+    mov     r8, [rel db_fd]             ; R8  = backing file descriptor
+    xor     r9, r9                      ; R9  = byte offset 0
+    syscall                             ; Ring-3 -> Ring-0: returns mapped VA in RAX
 
-    test    rax, rax
+    test    rax, rax                    ; Negative VA (in -4095..-1) indicates -errno
     js      .error_close
-    mov     [rel mmap_ptr], rax
+    mov     [rel mmap_ptr], rax         ; Save base virtual address of mapped DB
 
     ; 4. Check if header is already initialized, otherwise initialize it
-    mov     rdi, [rel mmap_ptr]
-    cmp     dword [rdi], DB_MAGIC
-    je      .header_ok
+    mov     rdi, [rel mmap_ptr]         ; RDI = mapped DB base
+    cmp     dword [rdi], DB_MAGIC       ; Compare first 4 bytes against "SMKV" (0x564B4D53)
+    je      .header_ok                  ; Already initialized -> skip zeroing
 
     ; Initialize new DB header
-    mov     dword [rdi], DB_MAGIC
-    mov     dword [rdi + 4], DB_VERSION
-    mov     qword [rdi + 8], MAX_SLOTS
+    mov     dword [rdi], DB_MAGIC       ; Write magic "SMKV" directly to page-cache memory
+    mov     dword [rdi + 4], DB_VERSION ; Write version = 1
+    mov     qword [rdi + 8], MAX_SLOTS  ; Write max_slots = 64
 
     ; Zero-out all slots
-    lea     rdi, [rdi + HEADER_SIZE]
-    xor     al, al
-    mov     rcx, (MAX_SLOTS * SLOT_SIZE)
-    rep stosb
+    lea     rdi, [rdi + HEADER_SIZE]    ; RDI = start of slot 0
+    xor     al, al                      ; Fill byte = 0
+    mov     rcx, (MAX_SLOTS * SLOT_SIZE) ; 4,096 bytes
+    rep stosb                           ; Zero-fill 64 slots via ERMS microcode loop
 
 .header_ok:
     ; 5. Dispatch command: 'set', 'get', 'dump'

@@ -3,14 +3,39 @@
 ; Optimized CHIP-8 VM: AVX2 2KB Framebuffer Clear + Buffered 1-Syscall Render
 ; (Eliminates 2,048 per-pixel sys_write syscalls in render_display!)
 ; ==============================================================================
-; Byte-by-Byte 16-Bit Big-Endian CHIP-8 Opcode Layout:
-;   Byte 0 (PC)       Byte 1 (PC+1)
-;  +--------+--------+--------+--------+
-;  | nibble3|   X    |   Y    |   N    |
-;  | (op>>12)| (0x0F00)| (0x00F0)| (0x000F)|
-;  +--------+--------+--------+--------+
-;  |<------ 12-bit NNN address ------->|
-;           |<--- 8-bit KK byte ------>|
+; CPU EXECUTION VISUALIZATION (AVX2 Clear + Register-Pinned VM + 1-Syscall)
+; ==============================================================================
+;
+;  Byte-by-Byte 16-Bit Big-Endian CHIP-8 Opcode Layout:
+;    Byte 0 (PC)       Byte 1 (PC+1)
+;   +--------+--------+--------+--------+
+;   | nibble3|   X    |   Y    |   N    |
+;   | (op>>12)| (0x0F00)| (0x00F0)| (0x000F)|
+;   +--------+--------+--------+--------+
+;   |<------ 12-bit NNN address ------->|
+;            |<--- 8-bit KK byte ------>|
+;
+;  Register-Pinned VM State (Zero RAM reloads for PC/I/base ptrs):
+;    R12D = PC (0x200..)   R13D = I   R14 = &ram[0]   R15 = &V[0]
+;
+;  +-------------------------------------------------------------------------+
+;  | 1. AVX2 Clear: VPXOR YMM0 -> 64 x VMOVDQA [RDI], YMM0 (2,048B in 64 ops)|
+;  |    -> VZEROUPPER                                                        |
+;  +-------------------------------------------------------------------------+
+;                                      |
+;                                      v
+;  +==================== FETCH-DECODE-EXECUTE (.cpu_loop) ===================+
+;  |  MOVZX EAX, WORD [R14+R12] -> XCHG AL, AH (1-insn Big-Endian swap!)     |
+;  |  R12D += 2; if EAX == 0 -> .render_frame                                |
+;  |  EBX = EAX >> 12 -> 0x6 (LD Vx,kk) | 0xA (LD I,nnn) | 0xD (DRW Vx,Vy,n) |
+;  +=========================================================================+
+;                                      |
+;                                      v
+;  +-------------------------------------------------------------------------+
+;  | 2. Branchless Frame Pack (.render_frame):                               |
+;  |    TEST AL, AL -> CMOVNZ EDX, EBX (' ' vs '#') into render_buf[2080B]   |
+;  |    Single Ring-3 -> Ring-0 Flush: WRITE_FD STDOUT, render_buf, 2080     |
+;  +-------------------------------------------------------------------------+
 ; ==============================================================================
 
 %include "../../lib/io.inc"
@@ -77,27 +102,27 @@ _start:
     rep movsb
 
     ; AVX2 clear 2KB framebuffer (64 x 32B stores)
-    vpxor ymm0, ymm0, ymm0
-    lea rdi, [rel gfx]
-    mov ecx, DISPLAY_SIZE / 32
+    vpxor ymm0, ymm0, ymm0              ; YMM0 = 32 zero bytes
+    lea rdi, [rel gfx]                  ; RDI = 32-byte aligned 2KB framebuffer
+    mov ecx, DISPLAY_SIZE / 32          ; 2048 / 32 = 64 vector stores
 .cls_avx:
-    vmovdqa [rdi], ymm0
+    vmovdqa [rdi], ymm0                 ; Aligned 32-byte zero store
     add rdi, 32
     dec ecx
     jnz .cls_avx
-    vzeroupper
+    vzeroupper                          ; Clear upper 128 bits of YMM0 before scalar code
 
     ; CPU Fetch-Decode-Execute loop
-    mov r12d, 0x200                     ; PC
-    xor r13d, r13d                      ; I
-    lea r14, [rel ram]
-    lea r15, [rel V]
+    mov r12d, 0x200                     ; R12D = PC (pinned in register, zero-extends R12)
+    xor r13d, r13d                      ; R13D = I (pinned in register)
+    lea r14, [rel ram]                  ; R14 = base pointer to 4KB VM RAM
+    lea r15, [rel V]                    ; R15 = base pointer to 16 x 8-bit V registers
 
 .cpu_loop:
-    movzx eax, word [r14 + r12]
-    xchg al, ah                         ; Big-Endian 16-bit opcode
-    add r12d, 2
-    test eax, eax
+    movzx eax, word [r14 + r12]         ; Load 2-byte opcode from RAM[PC]
+    xchg al, ah                         ; Swap bytes (Big-Endian -> x86 Little-Endian)
+    add r12d, 2                         ; PC += 2
+    test eax, eax                       ; 0x0000 = HALT sentinel
     jz .render_frame
 
     mov ebx, eax
