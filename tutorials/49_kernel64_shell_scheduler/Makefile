@@ -12,6 +12,8 @@ test: all
 	@cat serial.out
 	@grep -q "Task B active! Context switch OK" serial.out || { rm -f serial.out; exit 1; }
 	@grep -q "Task A resumed cleanly!" serial.out || { rm -f serial.out; exit 1; }
+	@grep -q "PIT timer interrupts fired" serial.out || { rm -f serial.out; exit 1; }
+	@grep -q "IRETQ + TSS.RSP0 + INT 0x80 verified!" serial.out || { rm -f serial.out; exit 1; }
 	@rm -f serial.out
 	@echo "[+] Module 49 (64-bit Kernel Shell & Task Scheduler in QEMU) test passed!"
 

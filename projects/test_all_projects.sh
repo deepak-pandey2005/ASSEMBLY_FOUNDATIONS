@@ -49,6 +49,7 @@ PROJECTS=(
     "24_lz77_compressor:Lossless LZ77 Sliding-Window Compressor"
     "25_btree_page_db:4KB-Page B-Tree Disk Database Engine"
     "26_http_ws_reverse_proxy:epoll HTTP Reverse Proxy"
+    "27_avx2_fiber_runtime:User-Space Cooperative Fiber Runtime"
 )
 
 TOTAL=${#PROJECTS[@]}
@@ -89,7 +90,7 @@ echo -e " Failed                   : ${C_RED}${FAILED}${C_RESET}"
 echo -e "${C_CYAN}======================================================================${C_RESET}"
 
 if [ "$FAILED" -eq 0 ]; then
-    echo -e "${C_GREEN}${C_BOLD}[+] ALL 12 STANDALONE PROJECTS VERIFIED AND WORKING PROPERLY!${C_RESET}"
+    echo -e "${C_GREEN}${C_BOLD}[+] ALL ${TOTAL} STANDALONE PROJECTS VERIFIED AND WORKING PROPERLY!${C_RESET}"
     exit 0
 else
     echo -e "${C_RED}${C_BOLD}[-] SOME PROJECTS FAILED VERIFICATION!${C_RESET}"

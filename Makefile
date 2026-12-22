@@ -102,11 +102,12 @@ PROJECT_DIRS := \
 	projects/23_chacha20_poly1305_hmac \
 	projects/24_lz77_compressor \
 	projects/25_btree_page_db \
-	projects/26_http_ws_reverse_proxy
+	projects/26_http_ws_reverse_proxy \
+	projects/27_avx2_fiber_runtime
 
 MODULE_DIRS := $(sort $(wildcard tutorials/*/))
 
-.PHONY: all clean help test test-network test-epoll test-ffi projects test-projects modules test-modules test-katas test-boot test-all bench size-report
+.PHONY: all clean help test test-network test-epoll test-ffi projects test-projects modules test-modules test-katas test-boot test-fuzz test-all bench bench-report size-report
 
 all: $(PROGRAMS) projects
 	@echo "=========================================================="
@@ -145,13 +146,19 @@ test-boot:
 	@$(MAKE) -C tutorials/49_kernel64_shell_scheduler test
 	@$(MAKE) -C tutorials/50_uefi_pe32plus_bootloader test
 
-test-all: test-projects test-modules test-katas test-boot
+test-fuzz:
+	@scripts/fuzz_diff.sh
+
+test-all: test-projects test-modules test-katas test-boot test-fuzz
 	@echo "=========================================================="
-	@echo " ALL 26 PROJECTS, 52 MODULES, 52 KATAS & QEMU BOOT OK!    "
+	@echo " ALL 27 PROJECTS, 52 MODULES, 52 KATAS, BOOT & FUZZ OK!   "
 	@echo "=========================================================="
 
 bench:
 	@scripts/bench.sh
+
+bench-report:
+	@scripts/bench_report.sh
 
 size-report:
 	@scripts/size_report.sh
@@ -558,12 +565,14 @@ clean:
 
 help:
 	@echo "Assembly Foundations Build Targets:"
-	@echo "  make all          - Build all 41 modules and 12 standalone projects"
-	@echo "  make modules      - Build all 41 tutorial modules in their local directories"
-	@echo "  make projects     - Build all 12 standalone projects in their local directories"
-	@echo "  make test         - Run full test suite verifying tutorials and projects"
-	@echo "  make test-modules - Run automated verification across all 41 tutorial modules"
-	@echo "  make test-projects- Run automated verification across all 12 standalone projects"
+	@echo "  make all          - Build core tutorial binaries and all 27 projects"
+	@echo "  make modules      - Build all 52 tutorial modules in their local directories"
+	@echo "  make projects     - Build all 27 standalone projects in their local directories"
+	@echo "  make test-all     - Run 27 projects, 52 modules, 52 katas, QEMU boot & fuzz tests"
+	@echo "  make test-fuzz    - Run differential random-input property fuzzing suite"
+	@echo "  make bench-report - Print Markdown benchmark & ELF section size tables"
+	@echo "  make test-modules - Run automated verification across all 52 tutorial modules"
+	@echo "  make test-projects- Run automated verification across all 27 standalone projects"
 	@echo "  make bench        - Run unopt vs opt vs C (-O3) performance benchmarks"
 	@echo "  make size-report  - Print ELF binary & section size breakdown"
 	@echo "  make test-epoll   - Run epoll async TCP echo test"

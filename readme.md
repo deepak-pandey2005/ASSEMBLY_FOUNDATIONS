@@ -64,6 +64,7 @@ These are complete, full-scale applications written entirely in x86-64 assembly 
 | **24** | [**LZ77 Sliding-Window Compressor**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/24_lz77_compressor/README.md) | Lossless `<offset, len, lit>` compression + AVX2 bit-exact round-trip check | `cd projects/24_lz77_compressor && make test` |
 | **25** | [**4 KB-Page B-Tree Disk DB**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/25_btree_page_db/README.md) | Sorted 4 KB `mmap` (`MAP_SHARED` + `msync`) leaf page with $O(\log N)$ binary search | `cd projects/25_btree_page_db && make test` |
 | **26** | [**`epoll` HTTP Reverse Proxy**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/26_http_ws_reverse_proxy/README.md) | Non-blocking `epoll` reverse proxy (`0.0.0.0:8084` -> `127.0.0.1:18084`) | `cd projects/26_http_ws_reverse_proxy && make test` |
+| **27** | [**User-Space Fiber Runtime**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/projects/27_avx2_fiber_runtime/README.md) | Zero-syscall M:N cooperative coroutine switcher (`fiber_swap`) vs `ucontext` (~82x faster) | `cd projects/27_avx2_fiber_runtime && make test bench` |
 
 ---
 
@@ -163,6 +164,7 @@ These are complete, full-scale applications written entirely in x86-64 assembly 
 - 🐧 [**Linux Syscall Reference (64-bit vs 32-bit)**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/docs/reference/syscalls.md): Syscall numbers, register arguments, error code conventions.
 - 🚀 [**SIMD, AES-NI, SHA-NI & AVX-512 Reference**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/docs/reference/simd.md): `XMM`/`YMM`/`ZMM` register layout, instruction cheat sheet, and `CPUID` feature bitmasks.
 - 🏛️ [**System Architecture & Mermaid Diagrams**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/docs/ARCHITECTURE.md): Curriculum progression, `lib/` dependency graph, and QEMU 64-bit boot flow.
+- 📊 [**Automated Benchmark & ELF Size Report**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/docs/BENCHMARKS.md): `unopt` vs `AVX2 opt` vs `gcc -O3` latency and `.text`/`.data`/`.bss` sizes (`make bench-report`).
 - 🐞 [**GDB Assembly Cheat Sheet**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/cheatsheets/gdb_assembly.md): Instruction stepping, watchpoints, register modification, memory examination.
 - 🔄 [**NASM vs GAS Rosetta Stone**](file:///home/deepak/OPENSOURCE/ASSEMBLY_FOUNDATIONS/cheatsheets/nasm_vs_gas.md): Intel vs AT&T syntax cross-reference.
 
