@@ -3,6 +3,24 @@
 ; Handcrafted UEFI 64-Bit PE32+ EFI Application (BOOTX64.EFI) in Pure NASM
 ; Zero linker, zero C runtime — directly emits valid DOS + PE32+ (0x020B) EFI!
 ; ==============================================================================
+;
+; UEFI PE32+ BOOTLOADER EXECUTION & MEMORY LAYOUT VISUAL:
+; +----------------------------------------------------------------------------+
+; | File Layout (1536 bytes = 0x600):                                          |
+; |   [0x000..0x1FF] Headers: DOS MZ -> PE\0\0 (0x8664) -> PE32+ (0x020B)      |
+; |                  Subsystem=10 (EFI_APPLICATION), EntryPoint RVA=0x1000     |
+; |   [0x200..0x3FF] .text section (mapped by UEFI loader -> RVA 0x1000)       |
+; |   [0x400..0x5FF] .data section (mapped by UEFI loader -> RVA 0x2000)       |
+; +----------------------------------------------------------------------------+
+; | UEFI Firmware -> efi_main(RCX = ImageHandle, RDX = *EFI_SYSTEM_TABLE):     |
+; |   1. `sub rsp, 40`  --> 32B MS x64 shadow space + 8B stack 16B-alignment   |
+; |   2. RAX = [RDX + 64]  (SystemTable->ConOut protocol pointer)              |
+; |   3. RCX = RAX         (arg1: *EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL `This`)     |
+; |      RDX = &msg_uefi   (arg2: UTF-16LE string at RVA 0x2000)               |
+; |      call [RAX + 8]    (ConOut->OutputString(ConOut, msg_uefi))            |
+; |   4. xor eax, eax      (return EFI_SUCCESS = 0; add rsp, 40; ret)          |
+; +----------------------------------------------------------------------------+
+; ==============================================================================
 BITS 64
 ORG 0x0000
 
@@ -71,15 +89,18 @@ opt_hdr_end:
 ; --- 5. .text Section (File offset 0x200, RVA 0x1000) ---
 code_start:
 efi_main:
-    ; Microsoft x64 UEFI ABI: RCX = ImageHandle, RDX = *EFI_SYSTEM_TABLE
-    sub rsp, 40
-    mov rax, [rdx + 64]                 ; SystemTable->ConOut (offset 64)
-    mov rcx, rax                        ; arg1: ConOut
-    lea rdx, [rel msg_uefi]             ; arg2: UTF-16LE string
-    call [rax + 8]                      ; ConOut->OutputString(ConOut, msg)
-    xor eax, eax                        ; EFI_SUCCESS = 0
-    add rsp, 40
-    ret
+    ; Microsoft x64 UEFI ABI:
+    ;   Inputs: RCX = EFI_HANDLE ImageHandle, RDX = *EFI_SYSTEM_TABLE
+    ;   Caller pushes 8B return RIP -> RSP is (16n + 8); `sub rsp, 40` restores
+    ;   16-byte stack alignment AND reserves 32 bytes of callee shadow space.
+    sub rsp, 40                     ; 32B MS x64 home/shadow space + 8B alignment
+    mov rax, [rdx + 64]             ; Load SystemTable->ConOut (offset 64 in EFI_SYSTEM_TABLE)
+    mov rcx, rax                    ; arg1 (RCX): ConOut (`This` pointer)
+    lea rdx, [rel msg_uefi]         ; arg2 (RDX): RIP-relative ptr to UTF-16LE string
+    call [rax + 8]                  ; Indirect call: ConOut->OutputString(ConOut, msg)
+    xor eax, eax                    ; RAX = 0 (EFI_SUCCESS; 32-bit xor zero-extends RAX)
+    add rsp, 40                     ; Release shadow space + alignment padding
+    ret                             ; Return EFI_SUCCESS to UEFI Boot Manager
 code_end:
     times 0x400 - ($ - $$) db 0
 

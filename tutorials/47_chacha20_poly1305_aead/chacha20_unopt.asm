@@ -2,6 +2,18 @@
 ; tutorials/47_chacha20_poly1305_aead/chacha20_unopt.asm
 ; Scalar ChaCha20 20-Round Block Function (RFC 8439 Section 2.3.2)
 ; ==============================================================================
+;
+; SCALAR MEMORY-BOUND EXECUTION VISUAL (vs SIMD Register-Resident):
+; +----------------------------------------------------------------------------+
+; | 1. rep movsd: Copy 16 dwords (64B) init_state -> st_buf in .bss            |
+; | 2. Loop ECX = 10 double-rounds (80 Quarter-Rounds total):                  |
+; |      4 Column QRs:  QR(0,4,8,12), QR(1,5,9,13), QR(2,6,10,14), QR(3,7,11,15)
+; |      4 Diagonal QRs:QR(0,5,10,15),QR(1,6,11,12),QR(2,7,8,13), QR(3,4,9,14) |
+; |      Each QR performs 12 loads + 8 stores to [rdi + idx*4] (store-fwd!)    |
+; | 3. Feed-forward loop: st_buf[0..15] += init_state[0..15]                   |
+; | 4. Verify st_buf[0] == 0xE4E7F110                                          |
+; +----------------------------------------------------------------------------+
+; ==============================================================================
 %include "../../lib/io.inc"
 
 section .data
@@ -53,38 +65,41 @@ global _start
 %endmacro
 
 _start:
-    lea rsi, [rel init_state]
-    lea rdi, [rel st_buf]
-    mov ecx, 16
-    rep movsd
+    lea rsi, [rel init_state]       ; RSI = source 64-byte initial state
+    lea rdi, [rel st_buf]           ; RDI = destination working state in .bss
+    mov ecx, 16                     ; ECX = 16 dwords (64 bytes)
+    rep movsd                       ; Copy init_state -> st_buf (DF=0 assumed)
 
-    lea rdi, [rel st_buf]
-    mov ecx, 10                         ; 10 double-rounds = 20 rounds
+    lea rdi, [rel st_buf]           ; RDI = base of working 4x4 state array
+    mov ecx, 10                     ; 10 double-rounds = 20 ChaCha20 rounds
 .rnd:
+    ; 4 Column Quarter-Rounds
     QR 0, 4,  8, 12
     QR 1, 5,  9, 13
     QR 2, 6, 10, 14
     QR 3, 7, 11, 15
+    ; 4 Diagonal Quarter-Rounds
     QR 0, 5, 10, 15
     QR 1, 6, 11, 12
     QR 2, 7,  8, 13
     QR 3, 4,  9, 14
-    dec ecx
-    jnz .rnd
+    dec ecx                         ; Decrement double-round counter
+    jnz .rnd                        ; Repeat 10 times
 
+    ; Feed-forward: add original init_state[i] to st_buf[i] for i = 0..15
     lea rsi, [rel init_state]
-    xor ecx, ecx
+    xor ecx, ecx                    ; ECX = 0 (zero-extends RCX)
 .add_back:
-    mov eax, [rsi + rcx*4]
-    add [rdi + rcx*4], eax
+    mov eax, [rsi + rcx*4]          ; Load init_state[rcx]
+    add [rdi + rcx*4], eax          ; st_buf[rcx] += init_state[rcx]
     inc ecx
     cmp ecx, 16
     jl .add_back
 
-    ; RFC 8439 Sec 2.3.2 first 4 keystream bytes: 10 f1 e7 e4 -> 0xe4e7f110
+    ; RFC 8439 Sec 2.3.2 first 4 keystream bytes: 10 f1 e7 e4 -> 0xE4E7F110 (little-endian)
     cmp dword [rel st_buf], 0xE4E7F110
     jne .fail
-    WRITE_FD STDOUT, msg_ok, len_ok
-    EXIT_CODE 0
+    WRITE_FD STDOUT, msg_ok, len_ok ; Print success message
+    EXIT_CODE 0                     ; sys_exit(0)
 .fail:
-    EXIT_CODE 1
+    EXIT_CODE 1                     ; sys_exit(1) on mismatch

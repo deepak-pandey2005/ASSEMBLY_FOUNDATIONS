@@ -1,7 +1,35 @@
 ; ==============================================================================
 ; Tutorial 40: Anonymous In-Memory Execution (sys_memfd_create & sys_execveat)
-
+; ==============================================================================
 ;
+; CPU & KERNEL EXECUTION FLOW (Ring-3 Userland <---> Ring-0 Kernel):
+; +--------------------------------------------------------------------------+
+; | RING 3 (Parent Process)              RING 0 (Linux Kernel)               |
+; |                                                                          |
+; |  1. sys_memfd_create(rax=319) -----> Allocates tmpfs/shmem inode in RAM  |
+; |     rdi="anon_elf", rsi=2     <----- Returns fd in RAX (no disk path)    |
+; |                                                                          |
+; |  2. sys_write(rax=1)          -----> Copies 242B handcrafted ELF64 into  |
+; |     rdi=fd, rsi=elf_payload          anonymous page cache                |
+; |                                                                          |
+; |  3. sys_fcntl(rax=72)         -----> Locks inode: F_SEAL_WRITE|SHRINK|   |
+; |     rsi=F_ADD_SEALS (1033)           GROW (immutable RAM executable)     |
+; |                                                                          |
+; |  4. sys_fork(rax=57)          -----> Clones task_struct + COW page table |
+; |     +-------------------------+------+---------------------------+       |
+; |     | Parent (RAX = child_pid)|      | Child (RAX = 0)           |       |
+; |     v                         |      v                           |       |
+; |  5a. sys_wait4(rax=61)        |   5b. sys_execveat(rax=322)      |       |
+; |      Blocks until child exits |       rdi=fd, r8=AT_EMPTY_PATH   |       |
+; |                               |       Kernel parses ELF64 header |       |
+; |                               |       Maps PT_LOAD @ 0x400000    |       |
+; |                               |       Jumps RIP -> 0x400078      |       |
+; |                               |       Child prints & sys_exit(42)|       |
+; |  6. WEXITSTATUS -> 42         |<----- Kernel wakes parent w/ 42  |       |
+; +--------------------------------------------------------------------------+
+;
+; Note: Every `syscall` instruction saves RIP->RCX, RFLAGS->R11, switches
+; CPL 3->0 via IA32_LSTAR MSR, and returns result in RAX (negative = -errno).
 ; ==============================================================================
 ; Equivalent C Code:
 ; ------------------------------------------------------------------------------
@@ -239,89 +267,94 @@ section .bss
 section .text
 
 ; ------------------------------------------------------------------------------
-; Helper: Print null-terminated or fixed-size string
+; Helper: Print fixed-size string to STDOUT
+;   Inputs : RDI = buffer pointer, RSI = byte length
+;   Clobbers: RAX, RCX, RDX, RSI, RDI, R11 (RCX/R11 clobbered by syscall)
 ; ------------------------------------------------------------------------------
 print_str:
-    ; rdi = buffer, rsi = length
-    mov rax, SYS_WRITE
-    mov rdx, rsi
-    mov rsi, rdi
-    mov rdi, STDOUT_FILENO
-    syscall
-    ret
+    ; Rearrange SysV-like args (RDI, RSI) into Linux syscall ABI (RDI, RSI, RDX)
+    mov rax, SYS_WRITE              ; RAX = 1 (sys_write syscall number)
+    mov rdx, rsi                    ; RDX = count (arg3)
+    mov rsi, rdi                    ; RSI = buf   (arg2, RIP-rel address from caller)
+    mov rdi, STDOUT_FILENO          ; RDI = 1     (arg1 = STDOUT fd)
+    syscall                         ; Ring-3 -> Ring-0; RCX=RIP, R11=RFLAGS; RAX=bytes written
+    ret                             ; Pop return RIP from [RSP] and resume caller
 
 ; ------------------------------------------------------------------------------
 ; Helper: Print 64-bit unsigned integer in decimal followed by newline
+;   Inputs : RDI = unsigned 64-bit integer
+;   Dataflow: Converts backwards from num_buf+31 down toward num_buf[0]
 ; ------------------------------------------------------------------------------
 print_u64:
-    ; rdi = number
-    mov rax, rdi
-    lea rsi, [num_buf + 31]
-    mov byte [rsi], 10      ; newline
-    mov r8, 10
+    mov rax, rdi                    ; RAX = dividend (value to convert)
+    lea rsi, [num_buf + 31]         ; RSI = RIP-relative ptr to last byte of 32B scratch buffer
+    mov byte [rsi], 10              ; Store trailing '\n' (0x0A) at end of buffer
+    mov r8, 10                      ; R8 = constant divisor 10 (64-bit)
 
 .loop:
-    dec rsi
-    xor rdx, rdx
-    div r8
-    add dl, '0'
-    mov [rsi], dl
-    test rax, rax
-    jnz .loop
+    dec rsi                         ; Step cursor backward 1 byte for next ASCII digit
+    xor rdx, rdx                    ; Clear RDX so unsigned 128-bit dividend RDX:RAX = 0:RAX
+    div r8                          ; Unsigned divide RDX:RAX / 10 -> RAX=quotient, RDX=remainder (0..9)
+    add dl, '0'                     ; Convert remainder (0..9) in DL to ASCII ('0'..'9')
+    mov [rsi], dl                   ; Write ASCII digit into [RSI]
+    test rax, rax                   ; Set ZF=1 if quotient RAX == 0 (no more digits)
+    jnz .loop                       ; Loop while quotient != 0 (macro-op fuses test+jnz on x86-64)
 
-    ; Print from rsi to buffer end
-    lea rdx, [num_buf + 32]
-    sub rdx, rsi            ; length
-    mov rax, SYS_WRITE
-    mov rdi, STDOUT_FILENO
-    syscall
+    ; Compute byte length = (num_buf + 32) - RSI, then invoke sys_write
+    lea rdx, [num_buf + 32]         ; RDX = one past end of num_buf
+    sub rdx, rsi                    ; RDX = total bytes (digits + '\n')
+    mov rax, SYS_WRITE              ; RAX = 1 (sys_write)
+    mov rdi, STDOUT_FILENO          ; RDI = 1 (STDOUT); RSI already points to first digit
+    syscall                         ; Kernel writes [RSI .. RSI+RDX) to STDOUT
     ret
 
 ; ------------------------------------------------------------------------------
-; Entry Point
+; Entry Point (_start)
+;   `default rel` makes all [symbol] memory operands RIP-relative, and `mov reg, sym`
+;   encodes 64-bit/32-bit absolute addresses where appropriate.
 ; ------------------------------------------------------------------------------
 _start:
     ; 1. Print Banner
-    mov rdi, banner
-    mov rsi, banner_len
+    mov rdi, banner                 ; RDI = address of banner string
+    mov rsi, banner_len             ; RSI = byte length of banner
+    call print_str                  ; Push return RIP and jump to print_str
+
+    ; 2. Create anonymous in-memory file descriptor via sys_memfd_create (319)
+    mov rdi, msg_create             ; RDI = status message pointer
+    mov rsi, msg_create_len         ; RSI = status message length
     call print_str
 
-    ; 2. Call sys_memfd_create
-    mov rdi, msg_create
-    mov rsi, msg_create_len
-    call print_str
+    mov rax, SYS_MEMFD_CREATE       ; RAX = 319 (sys_memfd_create)
+    mov rdi, memfd_name             ; RDI = "anon_elf" (visible in /proc/self/fd/)
+    mov rsi, MFD_ALLOW_SEALING      ; RSI = 2 (enable F_ADD_SEALS on this memfd)
+    syscall                         ; Ring-0 creates tmpfs file; RAX = fd (>=0) or -errno (<0)
 
-    mov rax, SYS_MEMFD_CREATE
-    mov rdi, memfd_name             ; name for debugging/diagnostics
-    mov rsi, MFD_ALLOW_SEALING      ; flags = 2 (allow fcntl sealing)
-    syscall
+    test rax, rax                   ; Update SF/ZF from RAX without modifying RAX
+    js .err_memfd_exit              ; Jump if SF=1 (negative return => syscall error)
+    mov [memfd_val], rax            ; Persist memfd descriptor in .bss (RIP-relative store)
 
-    test rax, rax
-    js .err_memfd_exit
-    mov [memfd_val], rax
-
-    ; Print created FD
+    ; Print created FD number
     mov rdi, msg_created_fd
     mov rsi, msg_created_fd_len
     call print_str
 
-    mov rdi, [memfd_val]
+    mov rdi, [memfd_val]            ; Load 64-bit fd from .bss into RDI
     call print_u64
 
-    ; 3. Write handcrafted ELF binary into memory FD
+    ; 3. Write handcrafted 242-byte ELF64 binary into the anonymous RAM fd
     mov rdi, msg_writing
     mov rsi, msg_writing_len
     call print_str
 
-    mov rax, SYS_WRITE
-    mov rdi, [memfd_val]
-    mov rsi, elf_payload
-    mov rdx, elf_payload_len
-    syscall
+    mov rax, SYS_WRITE              ; RAX = 1 (sys_write)
+    mov rdi, [memfd_val]            ; RDI = anonymous memfd
+    mov rsi, elf_payload            ; RSI = pointer to 242B ELF64 image in .rodata
+    mov rdx, elf_payload_len        ; RDX = 242 bytes
+    syscall                         ; Kernel copies ELF bytes into RAM page cache; RAX = written
 
-    ; Save bytes written into r14
-    mov r14, rax
-    test r14, r14
+    ; Save bytes written into callee-saved R14 (survives print_str/print_u64)
+    mov r14, rax                    ; R14 = byte count returned by sys_write
+    test r14, r14                   ; Check SF for negative error code
     js .err_write_exit
 
     ; Print written bytes confirmation
@@ -329,19 +362,19 @@ _start:
     mov rsi, msg_written_len
     call print_str
 
-    mov rdi, r14
+    mov rdi, r14                    ; RDI = byte count saved in R14
     call print_u64
 
-    ; 4. Apply file seals via sys_fcntl
+    ; 4. Seal memfd via sys_fcntl(fd, F_ADD_SEALS, seals) so payload is immutable
     mov rdi, msg_sealing
     mov rsi, msg_sealing_len
     call print_str
 
-    mov rax, SYS_FCNTL
-    mov rdi, [memfd_val]
-    mov rsi, F_ADD_SEALS
-    mov rdx, (F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW)
-    syscall
+    mov rax, SYS_FCNTL              ; RAX = 72 (sys_fcntl)
+    mov rdi, [memfd_val]            ; RDI = memfd
+    mov rsi, F_ADD_SEALS            ; RSI = 1033 (F_ADD_SEALS command)
+    mov rdx, (F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW) ; RDX = 0x0E (forbid write/resize)
+    syscall                         ; Kernel locks inode seals; RAX = 0 on success
 
     test rax, rax
     js .err_fcntl_exit
@@ -350,52 +383,52 @@ _start:
     mov rsi, msg_sealed_len
     call print_str
 
-    ; 5. Fork child process
+    ; 5. Fork child process: kernel clones page tables (Copy-On-Write)
     mov rdi, msg_forking
     mov rsi, msg_forking_len
     call print_str
 
-    mov rax, SYS_FORK
-    syscall
+    mov rax, SYS_FORK               ; RAX = 57 (sys_fork)
+    syscall                         ; Returns twice: parent gets RAX=child_pid, child gets RAX=0
 
-    test rax, rax
-    js .err_fork_exit
-    jz .child_process
+    test rax, rax                   ; Set SF/ZF based on fork return value
+    js .err_fork_exit               ; SF=1 => fork failed (-errno)
+    jz .child_process               ; ZF=1 (RAX == 0) => we are in the child process
 
     ; --------------------------------------------------------------------------
-    ; Parent Process Logic
+    ; Parent Process Logic (RAX = child PID > 0)
     ; --------------------------------------------------------------------------
 .parent_process:
-    mov r12, rax                    ; r12 = child PID
+    mov r12, rax                    ; Save child PID in callee-saved R12
 
     mov rdi, msg_parent_wait
     mov rsi, msg_parent_wait_len
     call print_str
 
-    ; sys_wait4(pid, &wstatus, 0, NULL)
-    mov rax, SYS_WAIT4
-    mov rdi, r12
-    mov rsi, child_status
-    xor rdx, rdx                    ; options = 0
-    xor r10, r10                    ; rusage = NULL
-    syscall
+    ; sys_wait4(pid, &wstatus, options=0, rusage=NULL)
+    mov rax, SYS_WAIT4              ; RAX = 61 (sys_wait4)
+    mov rdi, r12                    ; RDI = child PID to wait for
+    mov rsi, child_status           ; RSI = &child_status (32-bit wait status in .bss)
+    xor rdx, rdx                    ; RDX = 0 (blocking wait, no WNOHANG)
+    xor r10, r10                    ; R10 = NULL (arg4 in syscall ABI is R10, not RCX)
+    syscall                         ; Parent sleeps in kernel until child exits
 
     ; Extract exit status: WEXITSTATUS(status) = (status >> 8) & 0xff
-    mov eax, [child_status]
-    shr eax, 8
-    and eax, 0xff
-    mov r13d, eax                   ; r13d = exit code
+    mov eax, [child_status]         ; Load 32-bit wstatus (zero-extends EAX -> RAX)
+    shr eax, 8                      ; Shift bits [15:8] (exit code) down to [7:0]
+    and eax, 0xff                   ; Mask to low 8 bits (0..255)
+    mov r13d, eax                   ; Save exit code in R13D (zero-extends R13[63:32] = 0)
 
     mov rdi, msg_parent_success
     mov rsi, msg_parent_success_len
     call print_str
 
-    mov edi, r13d
+    mov edi, r13d                   ; 32-bit move zero-extends EDI -> RDI
     call print_u64
 
-    ; Close anonymous memfd
-    mov rax, SYS_CLOSE
-    mov rdi, [memfd_val]
+    ; Close anonymous memfd (parent's reference; kernel frees RAM once all refs close)
+    mov rax, SYS_CLOSE              ; RAX = 3 (sys_close)
+    mov rdi, [memfd_val]            ; RDI = memfd
     syscall
 
     ; Print final summary
@@ -404,38 +437,35 @@ _start:
     call print_str
 
     ; Exit parent with 0 if child exit code was 42, else 1
-    cmp r13d, 42
-    jne .err_exit
+    cmp r13d, 42                    ; Compare child exit code against expected 42 (sets ZF)
+    jne .err_exit                   ; ZF=0 => unexpected exit code
 
-    mov rax, SYS_EXIT
-    xor rdi, rdi                    ; return 0
-    syscall
+    mov rax, SYS_EXIT               ; RAX = 60 (sys_exit)
+    xor rdi, rdi                    ; RDI = 0 (EXIT_SUCCESS; xor reg32,reg32 breaks deps)
+    syscall                         ; Terminate parent process (does not return)
 
     ; --------------------------------------------------------------------------
-    ; Child Process Logic
+    ; Child Process Logic (RAX == 0 after fork)
     ; --------------------------------------------------------------------------
 .child_process:
     ; sys_execveat(dirfd, pathname, argv, envp, flags)
-    ;   dirfd    = [memfd_val]
-    ;   pathname = "" (empty string)
-    ;   argv     = child_argv
-    ;   envp     = child_envp
-    ;   flags    = AT_EMPTY_PATH (0x1000)
-    mov rax, SYS_EXECVEAT
-    mov rdi, [memfd_val]            ; dirfd = memfd
-    mov rsi, empty_path             ; pathname = ""
-    mov rdx, child_argv             ; argv
-    mov r10, child_envp             ; envp
-    mov r8, AT_EMPTY_PATH           ; flags = 0x1000
-    syscall
+    ;   Kernel inspects memfd's ELF64 header, maps PT_LOAD at 0x400000,
+    ;   replaces child's virtual address space, and sets RIP = 0x400078.
+    mov rax, SYS_EXECVEAT           ; RAX = 322 (sys_execveat)
+    mov rdi, [memfd_val]            ; arg1 (RDI) = dirfd (anonymous memfd)
+    mov rsi, empty_path             ; arg2 (RSI) = "" (empty pathname)
+    mov rdx, child_argv             ; arg3 (RDX) = argv array ["[anon_payload]", NULL]
+    mov r10, child_envp             ; arg4 (R10) = envp array [NULL]
+    mov r8, AT_EMPTY_PATH           ; arg5 (R8)  = 0x1000 (execute dirfd itself)
+    syscall                         ; On success, never returns; child runs ELF @ 0x400078
 
-    ; If execveat returns, it encountered an error!
+    ; Fallback if sys_execveat failed and returned to userland
     mov rdi, err_execveat
     mov rsi, err_execveat_len
     call print_str
 
-    mov rax, SYS_EXIT
-    mov rdi, 1
+    mov rax, SYS_EXIT               ; RAX = 60
+    mov rdi, 1                      ; RDI = 1 (failure exit code)
     syscall
 
     ; --------------------------------------------------------------------------
