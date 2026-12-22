@@ -44,6 +44,26 @@
 ;     _exit(0);
 ; }
 ; ==============================================================================
+;
+; CPU EXECUTION VISUAL (Square-Wave PCM Synthesis & RIFF/WAVE File I/O):
+; ------------------------------------------------------------------------------
+;   [1] Waveform Synthesis Loop (RCX = sample index 0..15999, RDI -> audio_buf):
+;       +--------------------------------------------------------------------+
+;       | RDX = 0, RAX = RCX, RBX = 18                                       |
+;       | [ div rbx ]  --->  RAX = RDX:RAX / 18  ;  RDX = i % 18 (0..17)     |
+;       |                                                                    |
+;       | cmp rdx, 9  --+-- (< 9)  --> [rdi] = 200 (High Phase:  ~440 Hz)    |
+;       |               +-- (>= 9) --> [rdi] = 50  (Low Phase:   ~440 Hz)    |
+;       | inc rdi ; inc rcx ; jmp .synth_loop                                |
+;       +--------------------------------------------------------------------+
+;
+;   [2] WAV File Output (Ring-3 User -> Ring-0 Linux VFS):
+;       +--------------------+   sys_open("sound.wav", O_CREAT|O_WRONLY|O_TRUNC)
+;       | wav_header (44B)   | --sys_write(fd, wav_header, 44)---+
+;       +--------------------+                                   |--> sound.wav
+;       | audio_buf (16000B) | --sys_write(fd, audio_buf, 16000)-+    (16,044 B)
+;       +--------------------+   sys_close(fd) -> sys_exit(0)
+; ==============================================================================
 
 section .data
     filename: db "sound.wav", 0
@@ -52,7 +72,7 @@ section .data
     TOTAL_SAMPLES equ 16000
     FILE_SIZE_MINUS_8 equ 44 - 8 + TOTAL_SAMPLES
 
-    ; 44-byte standard RIFF/WAVE Header
+    ; 44-byte standard RIFF/WAVE Header (all multi-byte fields are Little-Endian)
     wav_header:
         db "RIFF"
         dd FILE_SIZE_MINUS_8            ; ChunkSize: Total File Size - 8
@@ -73,8 +93,8 @@ section .data
     len_done: equ $ - msg_done
 
 section .bss
-    fd:        resq 1
-    audio_buf: resb TOTAL_SAMPLES
+    fd:        resq 1                   ; 64-bit file descriptor storage
+    audio_buf: resb TOTAL_SAMPLES       ; 16,000-byte 8-bit unsigned PCM sample buffer
 
 section .text
 global _start
@@ -88,87 +108,87 @@ _start:
     ;       audio_buf[i] = (i % 18 < 9) ? 200 : 50;
     ;   }
     ; --------------------------------------------------------------------------
-    lea rdi, [audio_buf]
-    xor rcx, rcx                        ; Sample counter = 0
+    lea rdi, [audio_buf]                ; RDI = write cursor into audio_buf
+    xor rcx, rcx                        ; RCX = sample counter i = 0
 
 .synth_loop:
-    cmp rcx, TOTAL_SAMPLES
-    jge .done_synth
+    cmp rcx, TOTAL_SAMPLES              ; Compare i against 16,000 (sets RFLAGS)
+    jge .done_synth                     ; Exit loop when i >= 16,000 (signed >=)
 
-    ; rcx % 18
-    mov rax, rcx
-    xor rdx, rdx
-    mov rbx, 18
-    div rbx                             ; remainder is in RDX (0..17)
+    ; Unsigned 128-bit-by-64-bit division: (RDX:RAX) / RBX -> RAX=quotient, RDX=remainder
+    mov rax, rcx                        ; Low 64 bits of dividend = i
+    xor rdx, rdx                        ; High 64 bits of dividend = 0 (CRITICAL: avoids #DE/wrong result)
+    mov rbx, 18                         ; Divisor = 18 samples/period
+    div rbx                             ; RAX = i / 18, RDX = i % 18 (0..17)
 
-    cmp rdx, 9
-    jl .wave_high
+    cmp rdx, 9                          ; Compare phase (i % 18) with half-period (9)
+    jl .wave_high                       ; Branch if phase < 9 (first half of square wave)
 
 .wave_low:
-    mov byte [rdi], 50                  ; Low amplitude phase (value 50)
-    jmp .sample_written
+    mov byte [rdi], 50                  ; Store 8-bit unsigned PCM low amplitude (50)
+    jmp .sample_written                 ; Skip high-phase store
 
 .wave_high:
-    mov byte [rdi], 200                 ; High amplitude phase (value 200)
+    mov byte [rdi], 200                 ; Store 8-bit unsigned PCM high amplitude (200)
 
 .sample_written:
-    inc rdi
-    inc rcx
-    jmp .synth_loop
+    inc rdi                             ; Advance audio_buf pointer by 1 byte
+    inc rcx                             ; i++
+    jmp .synth_loop                     ; Next sample
 
 .done_synth:
     ; --------------------------------------------------------------------------
     ; 2. CREATE AND WRITE sound.wav
     ; C equivalent: int fd = open("sound.wav", O_CREAT|O_WRONLY|O_TRUNC, 0644);
     ; --------------------------------------------------------------------------
-    mov rax, 2                          ; sys_open
-    lea rdi, [filename]
-    mov rsi, 577                        ; O_CREAT(64) | O_WRONLY(1) | O_TRUNC(512)
-    mov rdx, 0644o
-    syscall
+    mov rax, 2                          ; RAX = 2 (sys_open)
+    lea rdi, [filename]                 ; RDI = "sound.wav"
+    mov rsi, 577                        ; RSI = O_CREAT(64) | O_WRONLY(1) | O_TRUNC(512) = 577
+    mov rdx, 0644o                      ; RDX = file permissions rw-r--r-- (octal 0644)
+    syscall                             ; Ring-3 -> Ring-0; returns fd in RAX (or -errno)
 
-    cmp rax, 0
-    jl .error
-    mov [fd], rax
+    cmp rax, 0                          ; Check if open() returned < 0
+    jl .error                           ; Branch on error
+    mov [fd], rax                       ; Save fd in BSS
 
     ; --------------------------------------------------------------------------
     ; 3. WRITE 44-BYTE WAV HEADER
     ; C equivalent: write(fd, &wav_header, 44);
     ; --------------------------------------------------------------------------
-    mov rax, 1                          ; sys_write
-    mov rdi, [fd]
-    lea rsi, [wav_header]
-    mov rdx, wav_hdr_len
-    syscall
+    mov rax, 1                          ; RAX = 1 (sys_write)
+    mov rdi, [fd]                       ; RDI = fd
+    lea rsi, [wav_header]               ; RSI = 44-byte RIFF/WAVE header
+    mov rdx, wav_hdr_len                ; RDX = 44
+    syscall                             ; Ring-3 -> Ring-0
 
     ; --------------------------------------------------------------------------
     ; 4. WRITE 16,000 SAMPLES OF AUDIO DATA
     ; C equivalent: write(fd, audio_buf, 16000);
     ; --------------------------------------------------------------------------
-    mov rax, 1                          ; sys_write
-    mov rdi, [fd]
-    lea rsi, [audio_buf]
-    mov rdx, TOTAL_SAMPLES
-    syscall
+    mov rax, 1                          ; RAX = 1 (sys_write)
+    mov rdi, [fd]                       ; RDI = fd
+    lea rsi, [audio_buf]                ; RSI = 16,000-byte sample buffer
+    mov rdx, TOTAL_SAMPLES              ; RDX = 16000
+    syscall                             ; Ring-3 -> Ring-0
 
-    ; Close file
-    mov rax, 3
-    mov rdi, [fd]
-    syscall
+    ; Close file descriptor
+    mov rax, 3                          ; RAX = 3 (sys_close)
+    mov rdi, [fd]                       ; RDI = fd
+    syscall                             ; Release kernel file handle
 
-    ; Print success
-    mov rax, 1
-    mov rdi, 1
-    lea rsi, [msg_done]
-    mov rdx, len_done
-    syscall
+    ; Print success banner to stdout
+    mov rax, 1                          ; RAX = 1 (sys_write)
+    mov rdi, 1                          ; RDI = 1 (STDOUT_FILENO)
+    lea rsi, [msg_done]                 ; RSI = message pointer
+    mov rdx, len_done                   ; RDX = message length
+    syscall                             ; Ring-3 -> Ring-0
 
-    ; Exit
-    mov rax, 60
-    xor rdi, rdi
-    syscall
+    ; Exit cleanly
+    mov rax, 60                         ; RAX = 60 (sys_exit)
+    xor rdi, rdi                        ; RDI = 0
+    syscall                             ; Terminate process
 
 .error:
-    mov rax, 60
-    mov rdi, 1
-    syscall
+    mov rax, 60                         ; RAX = 60 (sys_exit)
+    mov rdi, 1                          ; RDI = 1 (error code)
+    syscall                             ; Terminate process
