@@ -5,6 +5,29 @@
 ;   - Full SHA-1 (80-round FIPS 180-4) + Base64 Sec-WebSocket-Accept handshake
 ;   - AVX2 vpbroadcastd + vpxor masked frame decoder & echo responder
 ; ==============================================================================
+;
+; CPU EXECUTION, EPOLL EVENT LOOP & CRYPTO/SIMD PIPELINE:
+; +--------------------------------------------------------------------------+
+; | 1. NON-BLOCKING TCP SOCKET + EPOLL SETUP (Ring-3 -> Ring-0 Syscalls)     |
+; |    SYS_SOCKET(SOCK_STREAM|SOCK_NONBLOCK) -> SYS_SETSOCKOPT(SO_REUSEADDR) |
+; |    SYS_BIND(0.0.0.0:8081) -> SYS_LISTEN -> SYS_EPOLL_CREATE1             |
+; |    SYS_EPOLL_CTL(ADD, sfd, EPOLLIN)                                      |
+; +--------------------------------------------------------------------------+
+;                                      |
+;                                      v
+; +--------------------------------------------------------------------------+
+; | 2. EPOLL EVENT LOOP (.ev_loop)                                           |
+; |    SYS_EPOLL_WAIT(epfd, events[32], -1) -> returns ready count in eax    |
+; |    For each 12-byte epoll_event ([+0:events, +4:fd]):                    |
+; |      fd == sfd  -> SYS_ACCEPT4(SOCK_NONBLOCK) loop + EPOLL_CTL_ADD       |
+; |      fd != sfd  -> SYS_READ(req_buf)                                     |
+; |        - Starts with "GET " -> .do_handshake:                            |
+; |            key + GUID (60B) -> sha1_hash (80 rounds, bswap, rol)         |
+; |            -> b64_encode_20 (28B) -> SYS_WRITE(HTTP/1.1 101)             |
+; |        - Binary WS frame -> AVX2 unmask:                                 |
+; |            vpbroadcastd ymm15, [mask] -> vpxor ymm0, ymm0, ymm15         |
+; |            -> vzeroupper -> SYS_WRITE(0x81, len, unmasked echo)          |
+; +--------------------------------------------------------------------------+
 %include "../../lib/io.inc"
 
 %define SYS_SOCKET        41
@@ -71,24 +94,25 @@ section .text
 global _start
 
 _start:
-    mov eax, SYS_SOCKET
-    mov edi, AF_INET
-    mov esi, SOCK_STREAM | SOCK_NONBLOCK
+    ; 32-bit writes (eax, edi, esi, edx) zero-extend upper 32 bits of 64-bit registers
+    mov eax, SYS_SOCKET                 ; rax = 41 (__NR_socket)
+    mov edi, AF_INET                    ; rdi = 2 (IPv4)
+    mov esi, SOCK_STREAM | SOCK_NONBLOCK ; non-blocking TCP socket
     xor edx, edx
-    syscall
-    test eax, eax
+    syscall                             ; Ring-3 -> Ring-0; returns sfd or -errno
+    test eax, eax                       ; SF=1 if error
     js .fatal
-    mov [rel sfd], rax
+    mov [rel sfd], rax                  ; save listening socket fd
 
-    mov eax, SYS_SETSOCKOPT
+    mov eax, SYS_SETSOCKOPT             ; enable SO_REUSEADDR to avoid TIME_WAIT bind failure
     mov rdi, [rel sfd]
     mov esi, SOL_SOCKET
     mov edx, SO_REUSEADDR
-    lea r10, [rel reuse_val]
+    lea r10, [rel reuse_val]            ; 4th syscall arg uses r10
     mov r8d, 4
     syscall
 
-    mov eax, SYS_BIND
+    mov eax, SYS_BIND                   ; bind to 0.0.0.0:8081
     mov rdi, [rel sfd]
     lea rsi, [rel srv_addr]
     mov edx, 16
@@ -96,20 +120,21 @@ _start:
     test eax, eax
     js .fatal
 
-    mov eax, SYS_LISTEN
+    mov eax, SYS_LISTEN                 ; backlog = 64
     mov rdi, [rel sfd]
     mov esi, 64
     syscall
     test eax, eax
     js .fatal
 
-    mov eax, SYS_EPOLL_CREATE1
+    mov eax, SYS_EPOLL_CREATE1          ; create kernel epoll instance
     xor edi, edi
     syscall
     test eax, eax
     js .fatal
     mov [rel epfd], rax
 
+    ; Register listening socket sfd with epoll (struct epoll_event: 4B events + 8B data)
     mov dword [rel ev_tmp], EPOLLIN
     mov rax, [rel sfd]
     mov qword [rel ev_tmp + 4], rax
@@ -123,38 +148,38 @@ _start:
     WRITE_FD STDOUT, msg_online, len_online
 
 .ev_loop:
-    mov eax, SYS_EPOLL_WAIT
+    mov eax, SYS_EPOLL_WAIT             ; block in kernel until >= 1 fd is ready (timeout=-1)
     mov rdi, [rel epfd]
     lea rsi, [rel events]
     mov edx, MAX_EVENTS
     mov r10d, -1
     syscall
-    cmp eax, 0
+    cmp eax, 0                          ; interrupted or 0 events -> retry
     jle .ev_loop
 
-    mov r12d, eax
-    lea r13, [rel events]
+    mov r12d, eax                       ; r12 = ready event count
+    lea r13, [rel events]               ; r13 = cursor into 12-byte epoll_event array
 
 .next_ev:
-    test r12d, r12d
+    test r12d, r12d                     ; all ready events processed?
     jz .ev_loop
-    mov r14, [r13 + 4]
-    cmp r14, [rel sfd]
+    mov r14, [r13 + 4]                  ; r14 = epoll_event.data.fd
+    cmp r14, [rel sfd]                  ; is it the listening socket?
     jne .client_io
 
 .accept_more:
-    mov eax, SYS_ACCEPT4
+    mov eax, SYS_ACCEPT4                ; drain all pending connections on non-blocking sfd
     mov rdi, [rel sfd]
     xor esi, esi
     xor edx, edx
-    mov r10d, SOCK_NONBLOCK
+    mov r10d, SOCK_NONBLOCK             ; accepted client fd inherits non-blocking mode
     syscall
-    test eax, eax
+    test eax, eax                       ; -EAGAIN (<0) -> no more pending clients
     js .adv_ev
     mov dword [rel ev_tmp], EPOLLIN
     mov qword [rel ev_tmp + 4], rax
     mov rdx, rax
-    mov eax, SYS_EPOLL_CTL
+    mov eax, SYS_EPOLL_CTL              ; add client fd to epoll interest list
     mov rdi, [rel epfd]
     mov esi, EPOLL_CTL_ADD
     lea r10, [rel ev_tmp]
@@ -183,22 +208,22 @@ _start:
     and ecx, 0x7F                       ; payload len
 
     ; Unmask with AVX2 vpbroadcastd + vpxor
-    vpbroadcastd ymm15, [rsi + 2]
-    lea r8, [rsi + 6]
+    vpbroadcastd ymm15, [rsi + 2]       ; broadcast 4-byte masking key across 8 x 32b lanes
+    lea r8, [rsi + 6]                   ; r8 = masked payload start
     lea rdi, [rel ws_out]
     mov byte [rdi], 0x81                ; FIN + Text frame
     mov [rdi + 1], cl                   ; unmasked server->client len
     add rdi, 2
     mov edx, ecx
 .unmask_lp:
-    vmovdqu ymm0, [r8]
-    vpxor   ymm0, ymm0, ymm15
-    vmovdqu [rdi], ymm0
+    vmovdqu ymm0, [r8]                  ; load 32 masked bytes
+    vpxor   ymm0, ymm0, ymm15           ; 32-byte parallel XOR unmask
+    vmovdqu [rdi], ymm0                 ; store 32 unmasked bytes
     add r8, 32
     add rdi, 32
-    sub edx, 32
+    sub edx, 32                         ; remaining -= 32 (updates RFLAGS)
     jg .unmask_lp
-    vzeroupper
+    vzeroupper                          ; clear upper YMM lanes before SYS_WRITE
 
     lea rdx, [rcx + 2]
     mov eax, SYS_WRITE

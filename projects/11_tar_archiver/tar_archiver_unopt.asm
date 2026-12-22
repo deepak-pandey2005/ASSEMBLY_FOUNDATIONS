@@ -5,6 +5,26 @@
 ;               Creates, lists, and extracts standard uncompressed .tar archives.
 ;               Fully interoperable with the Linux GNU tar utility.
 ; Zero external libraries or C runtime dependencies. Pure Linux system calls.
+;
+; CPU EXECUTION & DATAFLOW DIAGRAM:
+; +--------------------------------------------------------------------------+
+; | 1. CLI STACK PARSING & COMMAND DISPATCH                                  |
+; |    pop rax (argc) -> pop rsi (argv[0..2]) -> str_eq(argv[1], cmd_*)      |
+; +--------------------------------------------------------------------------+
+;                                      |
+;          +---------------------------+---------------------------+
+;          v                           v                           v
+; +-------------------+     +---------------------+     +--------------------+
+; | .do_create        |     | .do_list            |     | .do_extract        |
+; | SYS_OPEN(tar,577) |     | SYS_OPEN(tar, 0)    |     | SYS_OPEN(tar, 0)   |
+; | For each file:    |     | Loop 512B headers:  |     | Loop 512B headers: |
+; |  SYS_FSTAT -> r14 |     |  parse_octal(size)  |     |  parse_octal(size) |
+; |  rep stosb 512B   |     |  print name & size  |     |  SYS_OPEN(out,577) |
+; |  format_octal x5  |     |  SYS_LSEEK(SEEK_CUR)|     |  4KB SYS_READ/WRITE|
+; |  scalar byte sum  |     |   skip aligned blks |     |  SYS_LSEEK padding |
+; |  4KB copy + pad   |     +---------------------+     +--------------------+
+; |  1024B EOF zeros  |
+; +-------------------+
 
 ;
 ; ==============================================================================
@@ -148,12 +168,12 @@ section .bss
 section .text
 
 _start:
-    ; Read argc and argv from stack
-    pop rax
-    mov [argc], rax
+    ; Read argc and argv from Linux ELF initial process stack
+    pop rax                 ; rax = argc (RSP += 8)
+    mov [argc], rax         ; store argc in .bss
 
-    cmp rax, 3
-    jl .show_usage
+    cmp rax, 3              ; RFLAGS updated for argc - 3
+    jl .show_usage          ; require at least: prog <cmd> <archive.tar>
 
     ; Print Banner
     mov rsi, banner
@@ -170,8 +190,8 @@ _start:
     ; Check if command == "create"
     mov rdi, [argv_cmd]
     mov rsi, cmd_create
-    call str_eq
-    test rax, rax
+    call str_eq             ; returns rax = 1 if equal, 0 otherwise
+    test rax, rax           ; sets ZF=1 if rax == 0
     jnz .do_create
 
     ; Check if command == "list"
@@ -359,13 +379,13 @@ _start:
 
     ; --- Calculate Header Checksum ---
     ; Sum of all 512 bytes treating each byte as unsigned char
-    xor rax, rax
-    xor rcx, rcx
+    xor rax, rax                ; rax = running 64-bit unsigned byte sum
+    xor rcx, rcx                ; rcx = byte index (0..511)
 .chk_sum_loop:
-    movzx rdx, byte [header_block + rcx]
-    add rax, rdx
-    inc rcx
-    cmp rcx, TAR_BLOCK_SIZE
+    movzx rdx, byte [header_block + rcx] ; zero-extend unsigned byte into 64-bit rdx
+    add rax, rdx                ; accumulate into rax
+    inc rcx                     ; rcx++
+    cmp rcx, TAR_BLOCK_SIZE     ; rcx < 512? (updates RFLAGS)
     jl .chk_sum_loop
 
     ; Write checksum as 6 octal digits + '\0' + ' ' at offset 148
@@ -376,40 +396,40 @@ _start:
     call format_octal
     mov byte [header_block + 155], ' '
 
-    ; Write 512-byte header to archive
-    mov rax, SYS_WRITE
-    mov rdi, [tar_fd]
-    mov rsi, header_block
-    mov rdx, TAR_BLOCK_SIZE
-    syscall
+    ; Write 512-byte header to archive: sys_write(tar_fd, header_block, 512)
+    mov rax, SYS_WRITE          ; rax = 1
+    mov rdi, [tar_fd]           ; rdi = archive fd
+    mov rsi, header_block       ; rsi = 512B header buffer
+    mov rdx, TAR_BLOCK_SIZE     ; rdx = 512
+    syscall                     ; Ring-3 -> Ring-0
 
     ; Stream file contents in blocks of up to 4096 bytes
     mov rbx, r14                ; rbx = remaining bytes to copy
 .copy_content_loop:
-    test rbx, rbx
+    test rbx, rbx               ; remaining == 0? (sets ZF)
     jz .content_done
 
-    mov rdx, 4096
+    mov rdx, 4096               ; max chunk size = 4KB
     cmp rbx, rdx
-    cmovb rdx, rbx              ; rdx = min(4096, rbx)
+    cmovb rdx, rbx              ; branchless min(4096, rbx) via conditional move
 
-    mov rax, SYS_READ
+    mov rax, SYS_READ           ; sys_read(in_fd, io_buf, rdx)
     mov rdi, [in_fd]
     mov rsi, io_buf
     syscall
 
-    test rax, rax
+    test rax, rax               ; EOF (0) or error (<0)?
     jle .content_done
 
-    push rax
+    push rax                    ; preserve bytes read across sys_write
     mov rdx, rax
-    mov rax, SYS_WRITE
+    mov rax, SYS_WRITE          ; sys_write(tar_fd, io_buf, rax)
     mov rdi, [tar_fd]
     mov rsi, io_buf
     syscall
-    pop rax
+    pop rax                     ; restore bytes read
 
-    sub rbx, rax
+    sub rbx, rax                ; remaining -= bytes_read
     jmp .copy_content_loop
 
 .content_done:

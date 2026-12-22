@@ -1,5 +1,36 @@
 ; ==============================================================================
 ; Standalone Project 12: Pure Assembly Brainfuck JIT (Just-In-Time) Compiler
+;
+; CPU EXECUTION & JIT COMPILATION PIPELINE DIAGRAM:
+; +--------------------------------------------------------------------------+
+; | 1. EXECUTABLE RAM ALLOCATION (Ring-3 -> Ring-0 SYS_MMAP(9))              |
+; |    mmap(0, 64KB, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANON)   |
+; |    -> [jit_memory_ptr] = RWX virtual memory page                         |
+; +--------------------------------------------------------------------------+
+;                                      |
+;                                      v
+; +--------------------------------------------------------------------------+
+; | 2. SINGLE-PASS JIT CODEGEN (compile_brainfuck_to_jit)                    |
+; |    r12 = JIT write cursor | rbx = BF source ptr | r13 = source index     |
+; |    Prologue: push r12; push r13; mov r12, rdi (41 54 41 55 49 89 fc)     |
+; |    RLE Coalescing:                                                       |
+; |      '+' x N -> inc byte [r12] (N=1) or add byte [r12], N (41 80 04 24 N)|
+; |      '-' x N -> dec byte [r12] (N=1) or sub byte [r12], N (41 80 2c 24 N)|
+; |      '>' x N -> add r12, imm32 (49 81 c4 <imm32>)                        |
+; |      '<' x N -> sub r12, imm32 (49 81 ec <imm32>)                        |
+; |    Peephole: "[-]" -> mov byte [r12], 0 (41 c6 04 24 00)                 |
+; |    I/O: '.' -> inline sys_write(1, r12, 1); ',' -> inline sys_read       |
+; |    Loops: '[' pushes &rel32 onto bracket_stack; ']' backpatches both:    |
+; |      rel_fwd = close_end - open_end; rel_back = open_end - close_end     |
+; |    Epilogue: pop r13; pop r12; ret (41 5d 41 5c c3)                      |
+; +--------------------------------------------------------------------------+
+;                                      |
+;                                      v
+; +--------------------------------------------------------------------------+
+; | 3. NATIVE EXECUTION & RDTSC TELEMETRY                                    |
+; |    lfence; rdtsc -> call [jit_memory_ptr] (rdi = &tape_memory) -> rdtsc  |
+; |    CPU instruction fetch (RIP) executes directly inside mmap'd RWX page! |
+; +--------------------------------------------------------------------------+
 
 ;
 ; ==============================================================================
@@ -251,10 +282,10 @@ print_u64:
 ; Helper: Read RDTSC 64-bit cycle counter
 ; ------------------------------------------------------------------------------
 read_rdtsc:
-    lfence
-    rdtsc
-    shl rdx, 32
-    or rax, rdx
+    lfence                          ; serialize instruction pipeline before reading TSC
+    rdtsc                           ; EDX:EAX = 64-bit Time-Stamp Counter (zero-extends RDX/RAX)
+    shl rdx, 32                     ; move upper 32 bits into RDX[63:32]
+    or rax, rdx                     ; combine into 64-bit cycle count in RAX
     ret
 
 ; ------------------------------------------------------------------------------
@@ -549,19 +580,19 @@ compile_brainfuck_to_jit:
 
 .handle_close_bracket:
     ; Check if matching '[' exists on stack
-    mov r8, [bracket_sp]
-    test r8, r8
+    mov r8, [bracket_sp]            ; r8 = current bracket stack depth
+    test r8, r8                     ; underflow check (ZF=1 if empty)
     jz .err_bracket_underflow
 
-    dec r8
+    dec r8                          ; pop stack index
     mov [bracket_sp], r8
-    mov r9, [bracket_stack + r8 * 8] ; r9 = open_patch_addr
+    mov r9, [bracket_stack + r8 * 8] ; r9 = open_patch_addr (address of jz rel32)
 
-    ; open_inst_end = open_patch_addr + 4
+    ; open_inst_end = open_patch_addr + 4 (RIP after jz rel32)
     lea r10, [r9 + 4]
 
     ; Emit:
-    ; cmp byte [r12], 0              ; 41 80 3c 24 00 (5 bytes)
+    ; cmp byte [r12], 0              ; 41 80 3c 24 00 (5 bytes; REX.B=0x41 -> r12)
     ; jnz <rel32>                    ; 0f 85 <rel32>  (6 bytes)
     mov byte [r12 + 0], 0x41
     mov byte [r12 + 1], 0x80
@@ -571,21 +602,21 @@ compile_brainfuck_to_jit:
     mov byte [r12 + 5], 0x0f
     mov byte [r12 + 6], 0x85
 
-    ; close_inst_end = (r12 + 7) + 4 = r12 + 11
+    ; close_inst_end = (r12 + 7) + 4 = r12 + 11 (RIP after jnz rel32)
     lea r11, [r12 + 11]
 
-    ; rel_back = open_inst_end - close_inst_end
-    mov eax, r10d
-    sub eax, r11d
+    ; rel_back = open_inst_end - close_inst_end (32-bit signed displacement)
+    mov eax, r10d                   ; 32-bit mov zero-extends rax
+    sub eax, r11d                   ; negative offset for backward jump to loop body
     mov [r12 + 7], eax              ; Write backward displacement into jnz
 
-    ; rel_forward = close_inst_end - open_inst_end
+    ; rel_forward = close_inst_end - open_inst_end (32-bit signed displacement)
     mov eax, r11d
-    sub eax, r10d
+    sub eax, r10d                   ; positive offset for forward jump past ']'
     mov [r9], eax                   ; Backpatch forward displacement into jz
 
-    add r12, 11
-    inc r13
+    add r12, 11                     ; advance JIT write cursor past 11-byte sequence
+    inc r13                         ; advance BF source index
     jmp .parse_loop
 
 .compilation_done:

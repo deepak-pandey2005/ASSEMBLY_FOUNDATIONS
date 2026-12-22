@@ -3,6 +3,19 @@
 ; Unoptimized Baseline: Append-only WAL Key-Value Engine with Software Checksum
 ; Usage: ./wal_store_unopt <put k v | get k>
 ; ==============================================================================
+;
+; CPU EXECUTION & WAL STORAGE FLOW DIAGRAM:
+; +--------------------------------------------------------------------------+
+; | 64-BYTE WAL RECORD: [0..3: sum32] [4..31: key[28]] [32..63: value[32]]   |
+; +--------------------------------------------------------------------------+
+; | PUT PATH (.do_put):                                                      |
+; |   rep stosb (64B zero) -> copy key & val -> 60-iter scalar byte-sum loop |
+; |   -> SYS_OPEN(O_APPEND) -> SYS_WRITE(64B) -> SYS_FSYNC(74) -> SYS_CLOSE  |
+; +--------------------------------------------------------------------------+
+; | GET PATH (.do_get) - Forward Scan (Last-Writer-Wins):                    |
+; |   SYS_OPEN -> SYS_READ(65536B) -> scan rbx = 0, 64, 128...               |
+; |   byte-by-byte key compare -> update r8 = &val on match -> SYS_WRITE     |
+; +--------------------------------------------------------------------------+
 %include "../../lib/io.inc"
 
 %define SYS_FSYNC 74
@@ -23,12 +36,12 @@ section .text
 global _start
 
 _start:
-    mov r12, [rsp]
-    cmp r12, 3
+    mov r12, [rsp]                      ; r12 = argc from Linux ELF stack top
+    cmp r12, 3                          ; need: prog <put|get> <key> [val]
     jl .err
     mov r13, [rsp + 16]                 ; argv[1]
-    mov eax, [r13]
-    and eax, 0x00FFFFFF
+    mov eax, [r13]                      ; 32-bit load zero-extends rax
+    and eax, 0x00FFFFFF                 ; mask to 3 ASCII bytes + NUL
     cmp eax, 0x00747570                 ; "put"
     je .do_put
     cmp eax, 0x00746567                 ; "get"
@@ -36,12 +49,12 @@ _start:
     jmp .err
 
 .do_put:
-    cmp r12, 4
+    cmp r12, 4                          ; put requires value in argv[3]
     jl .err
-    lea rdi, [rel rec_buf]
+    lea rdi, [rel rec_buf]              ; zero 64-byte record buffer byte-by-byte
     xor eax, eax
     mov ecx, 64
-    rep stosb
+    rep stosb                           ; memset(rec_buf, 0, 64)
 
     ; Copy key (up to 27B at +4) and val (up to 32B at +32)
     mov rsi, [rsp + 24]
@@ -72,27 +85,27 @@ _start:
 .cv_d:
     ; Software byte-by-byte additive checksum over bytes [4..63]
     lea rsi, [rel rec_buf + 4]
-    xor eax, eax
-    xor ecx, ecx
+    xor eax, eax                        ; eax = 32-bit sum accumulator
+    xor ecx, ecx                        ; ecx = byte index (0..59)
 .sum_l:
-    movzx edx, byte [rsi + rcx]
-    add eax, edx
+    movzx edx, byte [rsi + rcx]         ; zero-extend unsigned byte into 32-bit edx
+    add eax, edx                        ; accumulate sum
     inc ecx
     cmp ecx, 60
     jl .sum_l
-    mov [rel rec_buf], eax
+    mov [rel rec_buf], eax              ; store checksum at rec_buf[0..3]
 
-    mov eax, SYS_OPEN
+    mov eax, SYS_OPEN                   ; Ring-3 -> Ring-0: open(data.wal, O_RDWR|O_CREAT|O_APPEND, 0644)
     lea rdi, [rel wal_file]
     mov esi, O_RDWR | O_CREAT | O_APPEND
     mov edx, 0644o
     syscall
-    test eax, eax
+    test eax, eax                       ; SF=1 if fd < 0
     js .err
-    mov r14d, eax
+    mov r14d, eax                       ; r14 = fd (zero-extended)
 
-    WRITE_FD r14d, rec_buf, 64
-    mov eax, SYS_FSYNC
+    WRITE_FD r14d, rec_buf, 64          ; append 64B record
+    mov eax, SYS_FSYNC                  ; flush page cache to stable storage
     mov edi, r14d
     syscall
     mov eax, SYS_CLOSE

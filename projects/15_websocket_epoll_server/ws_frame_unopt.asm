@@ -7,7 +7,13 @@
 ;   [1] MASK(1)| PayloadLen(7)        (bit 7 = 1, len <= 125)
 ;   [2..5] 32-bit Masking-Key (4 bytes)
 ;   [6..]  Masked Payload: plain[i] = masked[i] ^ mask[i % 4]
-; ==============================================================================
+;
+; CPU EXECUTION & SCALAR UNMASKING DIAGRAM:
+; +--------------------------------------------------------------------------+
+; | rdx = byte index (0..11)                                                 |
+; | rax = rdx & 3  (fast modulo-4 index into 4-byte masking key at rbx)      |
+; | r9b = masked[r8 + rdx]  ^  mask_key[rbx + rax]  ->  out_buf[rdi + rdx]   |
+; +--------------------------------------------------------------------------+
 %include "../../lib/io.inc"
 
 section .data
@@ -27,22 +33,22 @@ section .bss
 section .text
 global _start
 _start:
-    lea rsi, [rel ws_frame]
-    movzx ecx, byte [rsi + 1]
+    lea rsi, [rel ws_frame]             ; rsi = base of RFC 6455 frame
+    movzx ecx, byte [rsi + 1]           ; zero-extend byte[1] into 32-bit ecx (zeroes rcx[63:8])
     and ecx, 0x7F                       ; payload length = 12
-    lea rbx, [rsi + 2]                  ; 4-byte mask key
-    lea r8,  [rsi + 6]                  ; masked payload
-    lea rdi, [rel out_buf]
+    lea rbx, [rsi + 2]                  ; rbx = 4-byte mask key
+    lea r8,  [rsi + 6]                  ; r8 = masked payload
+    lea rdi, [rel out_buf]              ; rdi = output buffer
 
-    xor rdx, rdx
+    xor rdx, rdx                        ; rdx = byte index (0..11)
 .unmask:
-    cmp rdx, rcx
+    cmp rdx, rcx                        ; rdx >= payload_len? (updates RFLAGS)
     jge .done
     mov rax, rdx
-    and rax, 3
-    mov r9b, [r8 + rdx]
-    xor r9b, [rbx + rax]
-    mov [rdi + rdx], r9b
+    and rax, 3                          ; rax = rdx % 4 (key byte index)
+    mov r9b, [r8 + rdx]                 ; load 1 masked payload byte
+    xor r9b, [rbx + rax]                ; XOR with mask[rdx % 4]
+    mov [rdi + rdx], r9b                ; store unmasked byte
     inc rdx
     jmp .unmask
 

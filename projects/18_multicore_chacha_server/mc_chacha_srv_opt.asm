@@ -3,6 +3,37 @@
 ; Multi-Core sys_clone Thread-Pool + SO_REUSEPORT + epoll + SIMD ChaCha20
 ; Port: 8083
 ; ==============================================================================
+;
+; CPU EXECUTION, MULTI-CORE CLONE & SIMD CHACHA20 DIAGRAM:
+; +--------------------------------------------------------------------------+
+; | 1. MULTI-CORE THREAD SPAWN (_start -> SYS_CLONE(56))                     |
+; |    SYS_MMAP(16KB RW) -> child stack top (rsi & ~15)                      |
+; |    SYS_CLONE(CLONE_VM|FS|FILES|SIGHAND|THREAD)                           |
+; |      +--> Child Thread (rax == 0)  --> worker_loop (stack-local buffers) |
+; |      +--> Main Thread  (rax > 0)   --> worker_loop (own stack locals!)   |
+; +--------------------------------------------------------------------------+
+;                                      |
+;                                      v
+; +--------------------------------------------------------------------------+
+; | 2. PER-THREAD SO_REUSEPORT + EPOLL EVENT LOOP (worker_loop)              |
+; |    Each thread binds its own sfd with SO_REUSEPORT (kernel load-balances)|
+; |    Stack frame (512B): [rsp..+383]=events | [+384..+395]=ev_tmp |        |
+; |                        [+400..+463]=io_buf (thread-private, lock-free!)  |
+; |    SYS_EPOLL_WAIT -> SYS_ACCEPT4 -> SYS_READ(64B) -> xor_chacha20_simd   |
+; +--------------------------------------------------------------------------+
+;                                      |
+;                                      v
+; +--------------------------------------------------------------------------+
+; | 3. SSE/SSSE3 SIMD CHACHA20 (xor_chacha20_simd: 4x4 Matrix in XMM0..XMM3) |
+; |    xmm0 = [c0, c1, c2, c3] ("expand 32-byte k")                          |
+; |    xmm1 = [k0, k1, k2, k3]   xmm2 = [k4, k5, k6, k7]                     |
+; |    xmm3 = [ctr, n0, n1, n2]                                              |
+; |    10 double-rounds:                                                     |
+; |      SIMD_QR_PASS (column): paddd + pxor + pshufb(rot16/rot8) + pslld/psrld|
+; |      pshufd (0x39, 0x4E, 0x93) aligns diagonals into columns!            |
+; |      SIMD_QR_PASS (diagonal) -> pshufd (0x93, 0x4E, 0x39) restores!      |
+; |    Add chacha_init -> pxor with 64B plaintext -> movdqu [rdi+0..48]      |
+; +--------------------------------------------------------------------------+
 %include "../../lib/io.inc"
 
 %define SYS_SOCKET        41
@@ -71,30 +102,33 @@ global _start
 
 ; xor_chacha20_simd(rdi = 64B-aligned buf)
 xor_chacha20_simd:
-    movdqa xmm0, [rel chacha_init + 0]
-    movdqa xmm1, [rel chacha_init + 16]
-    movdqa xmm2, [rel chacha_init + 32]
-    movdqa xmm3, [rel chacha_init + 48]
-    movdqa xmm14, [rel rot16_mask]
-    movdqa xmm15, [rel rot8_mask]
-    mov ecx, 10
+    ; Load 4x4 ChaCha20 initial state matrix into 4 x 128-bit XMM registers
+    movdqa xmm0, [rel chacha_init + 0]  ; row 0: constants
+    movdqa xmm1, [rel chacha_init + 16] ; row 1: key[0..3]
+    movdqa xmm2, [rel chacha_init + 32] ; row 2: key[4..7]
+    movdqa xmm3, [rel chacha_init + 48] ; row 3: counter + nonce[0..2]
+    movdqa xmm14, [rel rot16_mask]      ; SSSE3 pshufb byte-permutation mask for rotl32(x,16)
+    movdqa xmm15, [rel rot8_mask]       ; SSSE3 pshufb byte-permutation mask for rotl32(x,8)
+    mov ecx, 10                         ; 10 double-rounds = 20 ChaCha20 rounds
 .rnd:
-    SIMD_QR_PASS
-    pshufd xmm1, xmm1, 0x39
-    pshufd xmm2, xmm2, 0x4E
-    pshufd xmm3, xmm3, 0x93
-    SIMD_QR_PASS
-    pshufd xmm1, xmm1, 0x93
-    pshufd xmm2, xmm2, 0x4E
-    pshufd xmm3, xmm3, 0x39
-    dec ecx
+    SIMD_QR_PASS                        ; 4 parallel column quarter-rounds
+    pshufd xmm1, xmm1, 0x39             ; rotate row 1 left by 1 dword (align diagonals)
+    pshufd xmm2, xmm2, 0x4E             ; rotate row 2 by 2 dwords
+    pshufd xmm3, xmm3, 0x93             ; rotate row 3 right by 1 dword
+    SIMD_QR_PASS                        ; 4 parallel diagonal quarter-rounds
+    pshufd xmm1, xmm1, 0x93             ; un-rotate row 1 back to column order
+    pshufd xmm2, xmm2, 0x4E             ; un-rotate row 2
+    pshufd xmm3, xmm3, 0x39             ; un-rotate row 3
+    dec ecx                             ; ecx-- (updates ZF)
     jnz .rnd
 
+    ; Finalize keystream block: state += initial_state (mod 2^32 per 32-bit lane)
     paddd xmm0, [rel chacha_init + 0]
     paddd xmm1, [rel chacha_init + 16]
     paddd xmm2, [rel chacha_init + 32]
     paddd xmm3, [rel chacha_init + 48]
 
+    ; XOR 64-byte keystream with plaintext/ciphertext buffer at [rdi]
     pxor xmm0, [rdi + 0]
     pxor xmm1, [rdi + 16]
     pxor xmm2, [rdi + 32]
@@ -235,27 +269,28 @@ _start:
     WRITE_FD STDOUT, msg_on, len_on
 
     ; Allocate 16 KB stack for worker thread 1 via sys_mmap
-    mov eax, SYS_MMAP
-    xor edi, edi
-    mov esi, 16384
-    mov edx, 3
-    mov r10d, 0x22
-    mov r8, -1
-    xor r9d, r9d
-    syscall
-    cmp rax, -4095
+    ; 32-bit writes (eax, esi, edx, r10d, r9d) zero-extend upper 32 bits
+    mov eax, SYS_MMAP                   ; rax = 9 (__NR_mmap)
+    xor edi, edi                        ; addr = NULL
+    mov esi, 16384                      ; 16 KB thread stack
+    mov edx, 3                          ; PROT_READ | PROT_WRITE
+    mov r10d, 0x22                      ; MAP_PRIVATE | MAP_ANONYMOUS
+    mov r8, -1                          ; fd = -1
+    xor r9d, r9d                        ; offset = 0
+    syscall                             ; Ring-3 -> Ring-0
+    cmp rax, -4095                      ; check [-4095, -1] error range
     jae .no_clone
-    lea rsi, [rax + 16384]
-    and rsi, ~15                        ; top of 16B-aligned child stack
+    lea rsi, [rax + 16384]              ; x86-64 stack grows downward -> start at top
+    and rsi, ~15                        ; enforce 16-byte stack alignment
 
-    mov eax, SYS_CLONE
-    mov edi, CLONE_THREAD_FLG
-    xor edx, edx
-    xor r10d, r10d
-    xor r8d, r8d
-    syscall
-    test eax, eax
-    jz worker_loop                      ; child thread runs worker_loop
+    mov eax, SYS_CLONE                  ; rax = 56 (__NR_clone)
+    mov edi, CLONE_THREAD_FLG           ; shared VM/FS/FILES/SIGHAND + CLONE_THREAD
+    xor edx, edx                        ; parent_tid = NULL
+    xor r10d, r10d                      ; child_tid = NULL
+    xor r8d, r8d                        ; tls = 0
+    syscall                             ; Ring-3 -> Ring-0; returns 0 in child, tid in parent
+    test eax, eax                       ; ZF=1 in newly spawned worker thread
+    jz worker_loop                      ; child thread enters worker_loop on its 16KB stack
 
 .no_clone:
-    jmp worker_loop                     ; main thread also runs worker_loop!
+    jmp worker_loop                     ; main thread also runs worker_loop (2-core pool)!

@@ -7,6 +7,36 @@
 ;   - Sets up initial Linux stack (argc=1, argv[0], NULL, envp=NULL, AT_NULL)
 ;   - Transfers control directly to load_base + e_entry!
 ; ==============================================================================
+;
+; CPU EXECUTION & DYNAMIC ELF64 LOADER PIPELINE:
+; +--------------------------------------------------------------------------+
+; | 1. READ ELF64 FROM DISK                                                  |
+; |    SYS_OPEN(argv[1]) -> SYS_FSTAT(st_size -> r15)                        |
+; |    -> SYS_MMAP(r15, RW) -> rbx | SYS_READ(fd, rbx, r15) -> SYS_CLOSE     |
+; +--------------------------------------------------------------------------+
+;                                      |
+;                                      v
+; +--------------------------------------------------------------------------+
+; | 2. PARSE Elf64_Ehdr & SCAN Elf64_Phdr (.scan_sz -> .alloc_img)           |
+; |    Verify 0x7F"ELF", EI_CLASS=2 (64-bit), e_machine=62 (x86-64)          |
+; |    Compute max(p_vaddr + p_memsz) across PT_LOAD -> page-align ->        |
+; |    SYS_MMAP(RWX) -> rbp = load_base                                      |
+; +--------------------------------------------------------------------------+
+;                                      |
+;                                      v
+; +--------------------------------------------------------------------------+
+; | 3. MAP PT_LOAD (AVX2) & APPLY R_X86_64_RELATIVE (.apply_relocs)          |
+; |    vmovdqu ymm0, [rsi] -> vmovdqu [rdi], ymm0 (32B copy + rep movsb tail)|
+; |    Walk PT_DYNAMIC -> DT_RELA (r8), DT_RELASZ (r9)                       |
+; |    For each Elf64_Rela (24B) where type==8: *(rbp+r_offset) = rbp+addend |
+; +--------------------------------------------------------------------------+
+;                                      |
+;                                      v
+; +--------------------------------------------------------------------------+
+; | 4. SYNTHESIZE LINUX STACK & JUMP TO GUEST ENTRY                          |
+; |    and rsp, ~15; sub rsp, 48 -> [argc=1 | argv[0] | 0 | envp=0 | AT_NULL]|
+; |    vzeroupper -> jmp (rbp + e_entry)  [Control transfers to guest ELF!]  |
+; +--------------------------------------------------------------------------+
 %include "../../lib/io.inc"
 
 %define SYS_FSTAT        5
@@ -187,33 +217,33 @@ _start:
     jmp .dyn_lp
 
 .do_rela:
-    test r8, r8
+    test r8, r8                         ; DT_RELA present? (sets ZF)
     jz .jump_entry
-    test r9, r9
+    test r9, r9                         ; DT_RELASZ > 0?
     jz .jump_entry
     add r8, rbp                         ; rela_ptr = load_base + DT_RELA
 .rela_lp:
-    cmp r9, 24
+    cmp r9, 24                          ; each Elf64_Rela entry is 24 bytes
     jl .jump_entry
-    mov eax, [r8 + 8]                   ; ELF64_R_TYPE(r_info)
-    cmp eax, R_X86_64_REL
+    mov eax, [r8 + 8]                   ; low 32 bits of r_info = ELF64_R_TYPE(r_info)
+    cmp eax, R_X86_64_REL               ; type == 8 (R_X86_64_RELATIVE)?
     jne .next_rela
-    mov rdi, [r8 + 0]                   ; r_offset
+    mov rdi, [r8 + 0]                   ; r_offset (virtual offset from load_base)
     mov rax, [r8 + 16]                  ; r_addend
-    add rax, rbp
-    mov [rbp + rdi], rax                ; *(base + r_offset) = base + r_addend
+    add rax, rbp                        ; relocated value = load_base + r_addend
+    mov [rbp + rdi], rax                ; patch GOT/data slot: *(base + r_offset) = base + r_addend
 .next_rela:
-    add r8, 24
-    sub r9, 24
+    add r8, 24                          ; advance to next Elf64_Rela
+    sub r9, 24                          ; remaining bytes -= 24
     jmp .rela_lp
 
 .jump_entry:
-    vzeroupper
+    vzeroupper                          ; clear upper YMM lanes before transferring to guest
     WRITE_FD STDOUT, msg_load, len_load
 
     ; Build clean initial Linux stack: [argc=1 | argv[0] | NULL | envp=NULL | AT_NULL(0,0)]
-    and rsp, ~15
-    sub rsp, 48
+    and rsp, ~15                        ; enforce 16-byte stack alignment per SysV ABI
+    sub rsp, 48                         ; allocate 6 qwords on stack
     mov qword [rsp + 0],  1             ; argc = 1
     mov qword [rsp + 8],  r13           ; argv[0] = guest path
     mov qword [rsp + 16], 0             ; argv[1] = NULL
@@ -221,8 +251,8 @@ _start:
     mov qword [rsp + 32], 0             ; AT_NULL
     mov qword [rsp + 40], 0
 
-    lea rax, [rbp + r12]                ; load_base + e_entry
-    jmp rax
+    lea rax, [rbp + r12]                ; rax = load_base + e_entry
+    jmp rax                             ; transfer RIP directly to guest _start
 
 .fail:
     EXIT_CODE 1
