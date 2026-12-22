@@ -50,6 +50,29 @@
 ;     _exit(0);
 ; }
 ; ==============================================================================
+;
+; CPU & KERNEL IO_URING SHARED-RING EXECUTION VISUALIZATION:
+;
+;   1. sys_io_uring_setup(4, &params) -> creates ring_fd + fills offsets
+;   2. Three MAP_SHARED mmaps create zero-copy rings between Ring 3 & Ring 0:
+;
+;   [User Space (Ring 3)]                    [Kernel Space (Ring 0)]
+;   +-------------------------------+        +-------------------------------+
+;   | SQEs Array (4 * 64B):         |        |                               |
+;   |  SQE[0]: IORING_OP_NOP        |        |                               |
+;   |  SQE[1]: IORING_OP_WRITE(1)   |        |                               |
+;   +-------------------------------+        |                               |
+;   | SQ Ring: sq_array[0]=0, [1]=1 |        |                               |
+;   |          *sq_tail += 2        |=======>| sys_io_uring_enter(2, 2, GET) |
+;   +-------------------------------+        |  Consumes SQEs, executes async|
+;                                            |  writes CQEs into CQ Ring     |
+;   +-------------------------------+        |                               |
+;   | CQ Ring: cqes[0..1] (16B each)|<=======|  Advances *cq_tail += 2       |
+;   |  +0: user_data (8B)           |        +-------------------------------+
+;   |  +8: res (4B), +12: flags (4B)|
+;   |  User reads & advances cq_head|
+;   +-------------------------------+
+; ==============================================================================
 
 global _start
 
@@ -195,60 +218,60 @@ section .text
 
 _start:
     ; Print banner
-    mov rsi, banner
-    mov rdx, banner_len
-    call print_str
+    mov rsi, banner                     ; Arg1 (RSI): pointer to banner bytes
+    mov rdx, banner_len                 ; Arg2 (RDX): byte length of banner
+    call print_str                      ; Trap via sys_write(1, banner, banner_len)
 
-    mov rsi, msg_init
-    mov rdx, msg_init_len
-    call print_str
+    mov rsi, msg_init                   ; Arg1 (RSI): initialization message
+    mov rdx, msg_init_len               ; Arg2 (RDX): byte length
+    call print_str                      ; Write status line to stdout
 
-    ; Zero-out params
-    mov rdi, params
-    mov rcx, PARAMS_SIZE
-    xor al, al
-    rep stosb
+    ; Zero-out params (120 bytes) so reserved fields are 0 before kernel reads them
+    mov rdi, params                     ; RDI = destination buffer (&params)
+    mov rcx, PARAMS_SIZE                ; RCX = byte count (120)
+    xor al, al                          ; AL = 0x00 fill byte (does not affect RFLAGS.DF)
+    rep stosb                           ; Store AL -> [RDI++], decrement RCX until 0
 
     ; 1. sys_io_uring_setup(entries=4, &params)
-    mov rax, SYS_IO_URING_SETUP
-    mov rdi, 4                  ; 4 entries
-    mov rsi, params             ; struct io_uring_params *
-    syscall
+    mov rax, SYS_IO_URING_SETUP         ; RAX = 425 (syscall number)
+    mov rdi, 4                          ; Arg0 (RDI): 4 submission queue entries
+    mov rsi, params                     ; Arg1 (RSI): struct io_uring_params *
+    syscall                             ; Ring-3 -> Ring-0; returns ring_fd or -errno in RAX
 
-    cmp rax, 0
-    jl .uring_restricted
-    mov [ring_fd], rax
+    cmp rax, 0                          ; Update RFLAGS from (RAX - 0)
+    jl .uring_restricted                ; Signed < 0 (-EPERM/-ENOSYS in container) -> fallback
+    mov [ring_fd], rax                  ; Save 64-bit ring_fd in .bss
 
     ; Extract sq_entries (offset 0) and cq_entries (offset 4)
-    mov eax, [params + 0]
-    mov [sq_entries], eax
-    mov eax, [params + 4]
-    mov [cq_entries], eax
+    mov eax, [params + 0]               ; EAX = kernel-rounded sq_entries (zero-extends RAX)
+    mov [sq_entries], eax               ; Store sq_entries in .bss
+    mov eax, [params + 4]               ; EAX = kernel-rounded cq_entries (zero-extends RAX)
+    mov [cq_entries], eax               ; Store cq_entries in .bss
 
     ; Print initialization success
-    mov rsi, msg_ring_ok
-    mov rdx, msg_ring_ok_len
+    mov rsi, msg_ring_ok                ; Arg1 (RSI): "[+] io_uring instance created..."
+    mov rdx, msg_ring_ok_len            ; Arg2 (RDX): length
+    call print_str                      ; Print prefix
+
+    mov rdi, [ring_fd]                  ; RDI = ring_fd (64-bit)
+    call print_u64                      ; Print ring_fd in decimal
+
+    mov rsi, msg_sq_entries             ; Arg1 (RSI): ", SQ entries: "
+    mov rdx, msg_sq_entries_len         ; Arg2 (RDX): length
     call print_str
 
-    mov rdi, [ring_fd]
-    call print_u64
+    mov edi, [sq_entries]               ; EDI = sq_entries (32-bit write zero-extends RDI)
+    call print_u64                      ; Print sq_entries in decimal
 
-    mov rsi, msg_sq_entries
-    mov rdx, msg_sq_entries_len
+    mov rsi, msg_cq_entries             ; Arg1 (RSI): ", CQ entries: "
+    mov rdx, msg_cq_entries_len         ; Arg2 (RDX): length
     call print_str
 
-    mov edi, [sq_entries]
-    call print_u64
+    mov edi, [cq_entries]               ; EDI = cq_entries (32-bit write zero-extends RDI)
+    call print_u64                      ; Print cq_entries in decimal
 
-    mov rsi, msg_cq_entries
-    mov rdx, msg_cq_entries_len
-    call print_str
-
-    mov edi, [cq_entries]
-    call print_u64
-
-    mov rsi, msg_closing_bracket
-    mov rdx, msg_closing_bracket_len
+    mov rsi, msg_closing_bracket        ; Arg1 (RSI): ")\n"
+    mov rdx, msg_closing_bracket_len    ; Arg2 (RDX): length
     call print_str
 
     ; --------------------------------------------------------------------------
@@ -326,41 +349,41 @@ _start:
 
     ; Calculate SQ pointers:
     ; params.sq_off: head(40), tail(44), ring_mask(48), array(64)
-    mov rdi, [sq_ptr]
-    mov eax, [params + 40]
-    lea rsi, [rdi + rax]
-    mov [s_head_ptr], rsi
+    mov rdi, [sq_ptr]                   ; RDI = base virtual address of mapped SQ ring
+    mov eax, [params + 40]              ; EAX = sq_off.head (32-bit load zero-extends RAX)
+    lea rsi, [rdi + rax]                ; RSI = sq_ptr + sq_off.head (no RFLAGS change)
+    mov [s_head_ptr], rsi               ; Save pointer to kernel-updated SQ head
 
-    mov eax, [params + 44]
-    lea rsi, [rdi + rax]
-    mov [s_tail_ptr], rsi
+    mov eax, [params + 44]              ; EAX = sq_off.tail
+    lea rsi, [rdi + rax]                ; RSI = sq_ptr + sq_off.tail
+    mov [s_tail_ptr], rsi               ; Save pointer to user-updated SQ tail
 
-    mov eax, [params + 48]
-    lea rsi, [rdi + rax]
-    mov [s_mask_ptr], rsi
+    mov eax, [params + 48]              ; EAX = sq_off.ring_mask
+    lea rsi, [rdi + rax]                ; RSI = sq_ptr + sq_off.ring_mask
+    mov [s_mask_ptr], rsi               ; Save pointer to SQ ring mask (entries - 1)
 
-    mov eax, [params + 64]
-    lea rsi, [rdi + rax]
-    mov [s_array_ptr], rsi
+    mov eax, [params + 64]              ; EAX = sq_off.array
+    lea rsi, [rdi + rax]                ; RSI = sq_ptr + sq_off.array
+    mov [s_array_ptr], rsi              ; Save pointer to SQ index indirection array
 
     ; Calculate CQ pointers:
     ; params.cq_off: head(80), tail(84), ring_mask(88), cqes(96)
-    mov rdi, [cq_ptr]
-    mov eax, [params + 80]
-    lea rsi, [rdi + rax]
-    mov [c_head_ptr], rsi
+    mov rdi, [cq_ptr]                   ; RDI = base virtual address of mapped CQ ring
+    mov eax, [params + 80]              ; EAX = cq_off.head
+    lea rsi, [rdi + rax]                ; RSI = cq_ptr + cq_off.head
+    mov [c_head_ptr], rsi               ; Save pointer to user-updated CQ head
 
-    mov eax, [params + 84]
-    lea rsi, [rdi + rax]
-    mov [c_tail_ptr], rsi
+    mov eax, [params + 84]              ; EAX = cq_off.tail
+    lea rsi, [rdi + rax]                ; RSI = cq_ptr + cq_off.tail
+    mov [c_tail_ptr], rsi               ; Save pointer to kernel-updated CQ tail
 
-    mov eax, [params + 88]
-    lea rsi, [rdi + rax]
-    mov [c_mask_ptr], rsi
+    mov eax, [params + 88]              ; EAX = cq_off.ring_mask
+    lea rsi, [rdi + rax]                ; RSI = cq_ptr + cq_off.ring_mask
+    mov [c_mask_ptr], rsi               ; Save pointer to CQ ring mask
 
-    mov eax, [params + 100]
-    lea rsi, [rdi + rax]
-    mov [c_cqes_ptr], rsi
+    mov eax, [params + 100]             ; EAX = cq_off.cqes
+    lea rsi, [rdi + rax]                ; RSI = cq_ptr + cq_off.cqes
+    mov [c_cqes_ptr], rsi               ; Save pointer to CQEs array base
 
     ; --------------------------------------------------------------------------
     ; 5. Submit SQE #1: IORING_OP_NOP (opcode 0)
@@ -461,14 +484,15 @@ _start:
 
     ; --------------------------------------------------------------------------
     ; 7. sys_io_uring_enter(ring_fd, to_submit=2, min_complete=2, flags=1, NULL, 0)
+    ;    Single syscall submits both SQEs and sleeps until 2 CQEs are posted!
     ; --------------------------------------------------------------------------
-    mov rax, SYS_IO_URING_ENTER
-    mov rdi, [ring_fd]                  ; fd
-    mov rsi, 2                          ; to_submit = 2
-    mov rdx, 2                          ; min_complete = 2
-    mov r10, IORING_ENTER_GETEVENTS     ; flags = 1
-    xor r8, r8                          ; sigset = NULL
-    xor r9, r9                          ; sigsetsize = 0
+    mov rax, SYS_IO_URING_ENTER         ; Syscall #426: sys_io_uring_enter
+    mov rdi, [ring_fd]                  ; Arg0 (RDI): ring_fd
+    mov rsi, 2                          ; Arg1 (RSI): to_submit = 2 SQEs
+    mov rdx, 2                          ; Arg2 (RDX): min_complete = 2 CQEs
+    mov r10, IORING_ENTER_GETEVENTS     ; Arg3 (R10): flags = IORING_ENTER_GETEVENTS (1)
+    xor r8, r8                          ; Arg4 (R8):  sig = NULL
+    xor r9, r9                          ; Arg5 (R9):  sigsz = 0
     syscall
 
     mov rsi, msg_enter_ok
@@ -482,25 +506,25 @@ _start:
     mov rdx, msg_cqe_hdr_len
     call print_str
 
-    mov r12, 1                          ; CQE index (1..2)
+    mov r12, 1                          ; CQE display counter (1..2)
 .reap_cqes:
     mov rax, [c_head_ptr]
-    mov edx, [rax]                      ; head
+    mov edx, [rax]                      ; Load consumer head index
     mov rsi, [c_tail_ptr]
-    mov ecx, [rsi]                      ; tail
+    mov ecx, [rsi]                      ; Load kernel-updated tail index
 
-    cmp edx, ecx
-    je .cqe_done                        ; head == tail: empty
+    cmp edx, ecx                        ; head == tail means CQ ring is empty
+    je .cqe_done
 
-    ; index = head & mask
+    ; index = head & mask (power-of-2 ring wraparound)
     mov rsi, [c_mask_ptr]
     mov ebx, [rsi]
-    and ebx, edx
+    and ebx, edx                        ; ebx = head & cq_mask
 
-    ; cqe = c_cqes_ptr + index * 16
+    ; cqe = c_cqes_ptr + index * 16 (each struct io_uring_cqe is 16 bytes)
     mov rdi, [c_cqes_ptr]
-    shl rbx, 4
-    add rdi, rbx                        ; rdi = cqe pointer
+    shl rbx, 4                          ; rbx = index * 16
+    add rdi, rbx                        ; rdi = &cqes[index]
 
     ; Print CQE index
     push rdx
@@ -543,115 +567,118 @@ _start:
     jle .reap_cqes
 
 .cqe_done:
-    ; Clean up: unmap and close ring
-    mov rax, SYS_MUNMAP
-    mov rdi, [sq_ptr]
-    mov rsi, [sq_size]
-    syscall
+    ; Clean up: unmap all 3 shared ring regions and close ring_fd
+    mov rax, SYS_MUNMAP                 ; RAX = 11 (sys_munmap)
+    mov rdi, [sq_ptr]                   ; Arg0 (RDI): SQ ring virtual address
+    mov rsi, [sq_size]                  ; Arg1 (RSI): SQ ring byte length
+    syscall                             ; Unmap SQ ring from process page tables
 
-    mov rax, SYS_MUNMAP
-    mov rdi, [sqes_ptr]
-    mov rsi, [sqes_size]
-    syscall
+    mov rax, SYS_MUNMAP                 ; RAX = 11 (sys_munmap)
+    mov rdi, [sqes_ptr]                 ; Arg0 (RDI): SQEs array virtual address
+    mov rsi, [sqes_size]                ; Arg1 (RSI): SQEs array byte length
+    syscall                             ; Unmap SQEs array
 
-    mov rax, SYS_MUNMAP
-    mov rdi, [cq_ptr]
-    mov rsi, [cq_size]
-    syscall
+    mov rax, SYS_MUNMAP                 ; RAX = 11 (sys_munmap)
+    mov rdi, [cq_ptr]                   ; Arg0 (RDI): CQ ring virtual address
+    mov rsi, [cq_size]                  ; Arg1 (RSI): CQ ring byte length
+    syscall                             ; Unmap CQ ring
 
-    mov rax, SYS_CLOSE
-    mov rdi, [ring_fd]
-    syscall
-    jmp .finish
+    mov rax, SYS_CLOSE                  ; RAX = 3 (sys_close)
+    mov rdi, [ring_fd]                  ; Arg0 (RDI): ring_fd
+    syscall                             ; Release kernel io_uring instance
+    jmp .finish                         ; Skip fallback message
 
 .uring_restricted:
-    mov rsi, msg_restricted
-    mov rdx, msg_restricted_len
-    call print_str
+    mov rsi, msg_restricted             ; Arg1 (RSI): fallback notice
+    mov rdx, msg_restricted_len         ; Arg2 (RDX): length
+    call print_str                      ; Print container/sandbox fallback notice
 
 .finish:
-    mov rsi, msg_success
-    mov rdx, msg_success_len
-    call print_str
+    mov rsi, msg_success                ; Arg1 (RSI): success banner
+    mov rdx, msg_success_len            ; Arg2 (RDX): length
+    call print_str                      ; Write final verification line
 
-    mov rax, SYS_EXIT
-    xor rdi, rdi
-    syscall
+    mov rax, SYS_EXIT                   ; RAX = 60 (sys_exit)
+    xor rdi, rdi                        ; Arg0 (RDI): exit status = 0
+    syscall                             ; Terminate process cleanly
 
 ; ------------------------------------------------------------------------------
 ; Helper Functions
 ; ------------------------------------------------------------------------------
 print_str:
-    mov rax, SYS_WRITE
-    mov rdi, STDOUT_FILENO
-    syscall
-    ret
+    ; Inputs: RSI = buf, RDX = len. Clobbers RAX, RDI, RCX, R11.
+    mov rax, SYS_WRITE                  ; RAX = 1 (sys_write)
+    mov rdi, STDOUT_FILENO              ; Arg0 (RDI): fd = 1 (stdout)
+    syscall                             ; Ring-3 -> Ring-0 write
+    ret                                 ; Pop return RIP from stack
 
 print_cstr:
-    push rdi
+    ; Inputs: RSI = NUL-terminated string. Preserves RDI, RSI, RDX, RCX.
+    push rdi                            ; Save caller registers on stack
     push rsi
     push rdx
     push rcx
 
-    xor rcx, rcx
+    xor rcx, rcx                        ; RCX = 0 (string length counter)
 .c_len:
-    cmp byte [rsi + rcx], 0
-    je .c_write
-    inc rcx
-    jmp .c_len
+    cmp byte [rsi + rcx], 0             ; Test byte at RSI[RCX] == NUL (updates ZF)
+    je .c_write                         ; ZF=1 -> end of string reached
+    inc rcx                             ; Advance length counter
+    jmp .c_len                          ; Continue scanning
 
 .c_write:
-    mov rax, SYS_WRITE
-    mov rdi, STDOUT_FILENO
-    mov rdx, rcx
-    syscall
+    mov rax, SYS_WRITE                  ; RAX = 1 (sys_write)
+    mov rdi, STDOUT_FILENO              ; Arg0 (RDI): fd = 1 (stdout)
+    mov rdx, rcx                        ; Arg2 (RDX): computed string length
+    syscall                             ; Write RCX bytes from RSI
 
-    pop rcx
+    pop rcx                             ; Restore caller registers (LIFO order)
     pop rdx
     pop rsi
     pop rdi
     ret
 
 print_newline:
-    mov rsi, newline
-    mov rdx, 1
-    call print_str
+    mov rsi, newline                    ; Arg1 (RSI): pointer to 0x0A byte
+    mov rdx, 1                          ; Arg2 (RDX): 1 byte
+    call print_str                      ; Emit '\n'
     ret
 
 print_hex64:
-    push rbx
+    ; Input: RDI = 64-bit unsigned integer to print as 16 uppercase hex digits.
+    push rbx                            ; Save callee/caller registers used
     push rcx
     push rdx
     push rsi
     push rdi
 
-    mov rax, rdi
-    lea rsi, [num_buf + 16]
-    mov byte [rsi], 0
-    mov rcx, 16
+    mov rax, rdi                        ; RAX = value to shift out 4 bits at a time
+    lea rsi, [num_buf + 16]             ; RSI points past end of 16-char hex buffer
+    mov byte [rsi], 0                   ; NUL-terminate buffer
+    mov rcx, 16                         ; Loop counter = 16 nibbles (64 bits)
 
 .hex_loop:
-    dec rsi
-    mov rbx, rax
-    and rbx, 0x0F
-    cmp rbx, 10
-    jl .hex_digit
-    add bl, 'A' - 10
+    dec rsi                             ; Move write cursor backwards (LSB -> MSB)
+    mov rbx, rax                        ; Copy remaining value
+    and rbx, 0x0F                       ; Isolate lowest 4-bit nibble (0..15)
+    cmp rbx, 10                         ; Is nibble >= 10 ('A'..'F')?
+    jl .hex_digit                       ; Signed < 10 -> '0'..'9'
+    add bl, 'A' - 10                    ; Convert 10..15 -> 'A'..'F'
     jmp .hex_store
 .hex_digit:
-    add bl, '0'
+    add bl, '0'                         ; Convert 0..9 -> '0'..'9'
 .hex_store:
-    mov [rsi], bl
-    shr rax, 4
-    dec rcx
-    jnz .hex_loop
+    mov [rsi], bl                       ; Store ASCII hex char at [RSI]
+    shr rax, 4                          ; Shift next nibble into bits 0..3
+    dec rcx                             ; Decrement nibble count (updates ZF)
+    jnz .hex_loop                       ; Repeat while RCX != 0
 
-    mov rax, SYS_WRITE
-    mov rdi, STDOUT_FILENO
-    mov rdx, 16
-    syscall
+    mov rax, SYS_WRITE                  ; RAX = 1 (sys_write)
+    mov rdi, STDOUT_FILENO              ; Arg0 (RDI): fd = 1 (stdout)
+    mov rdx, 16                         ; Arg2 (RDX): 16 hex chars
+    syscall                             ; Write formatted hex string
 
-    pop rdi
+    pop rdi                             ; Restore saved registers
     pop rsi
     pop rdx
     pop rcx
@@ -659,42 +686,43 @@ print_hex64:
     ret
 
 print_u64:
-    push rbx
+    ; Input: RDI = 64-bit unsigned integer to print in base 10.
+    push rbx                            ; Save caller registers
     push rcx
     push rdx
     push rsi
     push rdi
 
-    mov rax, rdi
-    lea rsi, [num_buf + 31]
-    mov byte [rsi], 0
-    mov rbx, 10
-    xor rcx, rcx
+    mov rax, rdi                        ; RAX = dividend (64-bit unsigned value)
+    lea rsi, [num_buf + 31]             ; RSI points to end of scratch buffer
+    mov byte [rsi], 0                   ; NUL-terminate
+    mov rbx, 10                         ; RBX = divisor (base 10)
+    xor rcx, rcx                        ; RCX = digit count = 0
 
-    test rax, rax
-    jnz .u64_loop
-    dec rsi
+    test rax, rax                       ; Check if RAX == 0 (updates ZF)
+    jnz .u64_loop                       ; Non-zero -> enter division loop
+    dec rsi                             ; Special case for 0: emit single '0'
     mov byte [rsi], '0'
-    inc rcx
+    inc rcx                             ; Length = 1
     jmp .u64_write
 
 .u64_loop:
-    xor rdx, rdx
-    div rbx
-    add dl, '0'
-    dec rsi
-    mov [rsi], dl
-    inc rcx
-    test rax, rax
-    jnz .u64_loop
+    xor rdx, rdx                        ; Clear RDX so RDX:RAX is 128-bit unsigned dividend
+    div rbx                             ; Unsigned divide: RAX = quotient, RDX = remainder (0..9)
+    add dl, '0'                         ; Convert remainder to ASCII digit
+    dec rsi                             ; Step cursor left in buffer
+    mov [rsi], dl                       ; Store ASCII digit
+    inc rcx                             ; Increment digit count
+    test rax, rax                       ; More quotient digits remaining?
+    jnz .u64_loop                       ; Loop until quotient == 0
 
 .u64_write:
-    mov rax, SYS_WRITE
-    mov rdi, STDOUT_FILENO
-    mov rdx, rcx
-    syscall
+    mov rax, SYS_WRITE                  ; RAX = 1 (sys_write)
+    mov rdi, STDOUT_FILENO              ; Arg0 (RDI): fd = 1 (stdout)
+    mov rdx, rcx                        ; Arg2 (RDX): digit count
+    syscall                             ; Write decimal string from RSI
 
-    pop rdi
+    pop rdi                             ; Restore saved registers
     pop rsi
     pop rdx
     pop rcx

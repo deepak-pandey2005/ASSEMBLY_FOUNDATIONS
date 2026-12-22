@@ -51,6 +51,29 @@
 ;     }
 ; }
 ; ==============================================================================
+;
+; CPU & LINUX FUTEX 3-STATE EXECUTION VISUALIZATION:
+;
+;   Shared 32-bit Futex Word [my_mutex]:  0 = Free | 1 = Locked | 2 = Contended
+;
+;   1. Uncontended Fast-Path (0 -> 1 -> 0): ZERO SYSCALLS!
+;      lock cmpxchg [r12], 1 (EAX=0)  --> succeeds, ZF=1 --> enters critical sec
+;      lock sub dword [r12], 1        --> becomes 0, ZF=1 --> done!
+;
+;   2. Contended Slow-Path (Main holds lock, Worker blocks in kernel):
+;      Main Thread (Core A)                  Worker Thread (Core B)
+;      +-------------------------------+     +---------------------------------+
+;      | my_mutex = 1 (locked)         |     | lock cmpxchg [r12], 1 fails (1) |
+;      | ... busy work ...             |     | lock cmpxchg [r12], 2 (1 -> 2)  |
+;      |                               |     | sys_futex(WAIT_PRIVATE, val=2)  |
+;      |                               |     |   Kernel checks *uaddr == 2     |
+;      |                               |     |   -> sleeps on futex hash queue |
+;      | lock sub [r12], 1 (2 -> 1 !=0)|     +---------------------------------+
+;      | mov dword [r12], 0            |                     ^
+;      | sys_futex(WAKE_PRIVATE, 1)    |==== wakes 1 =======>|
+;      +-------------------------------+     | xchg [r12], 2 (old=0 -> locked!)|
+;                                            +---------------------------------+
+; ==============================================================================
 
 global _start
 
@@ -276,61 +299,68 @@ _start:
 
 ; ==============================================================================
 ; futex_mutex_lock(int32_t *uaddr [RDI])
+; Acquires the 3-state futex mutex. Fast-path is 1 atomic instruction (0 syscalls).
 ; ==============================================================================
 futex_mutex_lock:
-    push    rbx
-    push    r12
-    mov     r12, rdi                    ; r12 = futex word pointer
+    push    rbx                         ; Save callee-saved RBX
+    push    r12                         ; Save callee-saved R12
+    mov     r12, rdi                    ; r12 = futex word pointer (uaddr)
 
     ; 1. Fast-path: atomic compare-and-swap (0 -> 1)
-    xor     eax, eax                    ; Expected = 0
-    mov     ecx, 1                      ; Desired = 1
-    lock cmpxchg [r12], ecx
-    jz      .lock_acquired              ; If eax was 0, lock succeeded immediately!
+    ;    `lock cmpxchg [r12], ecx`: compares EAX (0) with *uaddr:
+    ;      - If equal (0): writes ECX (1) to *uaddr, sets ZF=1 -> lock acquired!
+    ;      - If not equal: loads current *uaddr into EAX, sets ZF=0 -> contention!
+    xor     eax, eax                    ; Expected = 0 (unlocked)
+    mov     ecx, 1                      ; Desired = 1 (locked, no waiters)
+    lock cmpxchg [r12], ecx             ; Atomic CAS with full memory barrier
+    jz      .lock_acquired              ; ZF=1 -> fast-path succeeded (0 syscalls!)
 
 .contention_loop:
-    ; Lock is held. Try marking it as 2 (locked with waiters)
+    ; Lock is held (EAX is 1 or 2). If already 2, skip CAS and sleep immediately.
     cmp     eax, 2
     je      .call_futex_wait
 
-    ; Set state to 2 atomically
-    mov     eax, 1
-    mov     ecx, 2
-    lock cmpxchg [r12], ecx
-    test    eax, eax
-    jz      .lock_acquired              ; If it was unlocked in between, we got it!
+    ; Lock was 1 (no waiters yet): atomically transition 1 -> 2 to advertise waiter
+    mov     eax, 1                      ; Expected = 1
+    mov     ecx, 2                      ; Desired = 2 (locked with waiters)
+    lock cmpxchg [r12], ecx             ; Try 1 -> 2
+    test    eax, eax                    ; Was *uaddr actually 0 (unlocked just now)?
+    jz      .lock_acquired              ; Yes -> we observed 0, retry/acquired!
 
 .call_futex_wait:
     ; sys_futex(uaddr, FUTEX_WAIT_PRIVATE, val=2, NULL, NULL, 0)
-    mov     rax, SYS_FUTEX
-    mov     rdi, r12                    ; uaddr
-    mov     rsi, FUTEX_WAIT_PRIVATE     ; op
-    mov     rdx, 2                      ; expected val
-    xor     r10, r10                    ; timeout = NULL
-    xor     r8, r8
-    xor     r9, r9
+    ; Kernel atomically checks *uaddr == 2; if true, deschedules thread until WAKE.
+    mov     rax, SYS_FUTEX              ; Syscall #202: sys_futex
+    mov     rdi, r12                    ; Arg0 (RDI): uaddr
+    mov     rsi, FUTEX_WAIT_PRIVATE     ; Arg1 (RSI): FUTEX_WAIT | FUTEX_PRIVATE_FLAG
+    mov     rdx, 2                      ; Arg2 (RDX): expected val = 2
+    xor     r10, r10                    ; Arg3 (R10): timeout = NULL (wait indefinitely)
+    xor     r8, r8                      ; Arg4 (R8):  uaddr2 = NULL
+    xor     r9, r9                      ; Arg5 (R9):  val3 = 0
     syscall
 
-    ; After wake-up, try to exchange with 2
+    ; After wake-up, atomically set *uaddr = 2 and inspect previous value.
+    ; Note: `xchg` with a memory operand implicitly asserts LOCK# on x86-64!
     mov     ecx, 2
-    xchg    [r12], ecx
-    test    ecx, ecx
-    jz      .lock_acquired              ; If old value was 0, we acquired the lock!
+    xchg    [r12], ecx                  ; Atomic swap: *uaddr = 2, ECX = old *uaddr
+    test    ecx, ecx                    ; Was old value 0 (unlocked)?
+    jz      .lock_acquired              ; Yes -> we now own the lock (marked as 2)
 
-    mov     eax, ecx
+    mov     eax, ecx                    ; Otherwise another thread beat us -> loop again
     jmp     .contention_loop
 
 .lock_acquired:
-    pop     r12
+    pop     r12                         ; Restore callee-saved registers
     pop     rbx
     ret
 
 ; ==============================================================================
 ; futex_mutex_unlock(int32_t *uaddr [RDI])
+; Releases the mutex; only invokes sys_futex(WAKE) if waiters were recorded (val==2).
 ; ==============================================================================
 futex_mutex_unlock:
-    push    r12
-    mov     r12, rdi
+    push    r12                         ; Save callee-saved R12
+    mov     r12, rdi                    ; r12 = uaddr
 
     ; Fast-path: decrement lock value
     ; If old value was 1, it becomes 0 (no waiters). Done!
@@ -339,20 +369,20 @@ futex_mutex_unlock:
     lock xadd [r12], eax                ; eax receives old value
     ; But we want to decrement: lock sub dword [r12], 1
     ; Let's do standard decrement:
-    lock sub dword [r12], 1
-    jz      .unlock_done                ; If new value is 0, no waiters to wake
+    lock sub dword [r12], 1             ; Atomic decrement; ZF=1 if new value == 0
+    jz      .unlock_done                ; If new value is 0, no waiters to wake (fast-path!)
 
     ; New value was > 0 (meaning there were waiters), reset to 0 and wake 1 thread
-    mov     dword [r12], 0
+    mov     dword [r12], 0              ; Clear lock word to 0 (unlocked)
 
     ; sys_futex(uaddr, FUTEX_WAKE_PRIVATE, val=1)
-    mov     rax, SYS_FUTEX
-    mov     rdi, r12
-    mov     rsi, FUTEX_WAKE_PRIVATE
-    mov     rdx, 1                      ; Wake 1 thread
-    xor     r10, r10
-    xor     r8, r8
-    xor     r9, r9
+    mov     rax, SYS_FUTEX              ; Syscall #202: sys_futex
+    mov     rdi, r12                    ; Arg0 (RDI): uaddr
+    mov     rsi, FUTEX_WAKE_PRIVATE     ; Arg1 (RSI): FUTEX_WAKE | FUTEX_PRIVATE_FLAG
+    mov     rdx, 1                      ; Arg2 (RDX): wake at most 1 waiting thread
+    xor     r10, r10                    ; Arg3 (R10): 0
+    xor     r8, r8                      ; Arg4 (R8):  0
+    xor     r9, r9                      ; Arg5 (R9):  0
     syscall
 
 .unlock_done:

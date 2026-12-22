@@ -68,13 +68,30 @@
 ;     header->is_free = 1;
 ; }
 ; ==============================================================================
+;
+; CPU & VIRTUAL MEMORY HEAP EXECUTION VISUALIZATION (sys_brk + Free-List):
+;
+;   1. Query initial break: sys_brk(0) -> returns current_brk (end of .bss)
+;   2. asm_malloc(64) & asm_malloc(128) expand heap via sys_brk(new_brk):
+;
+;   [initial_brk]                                                    [current_brk]
+;   +------------------------+-------------+------------------------+-------------+
+;   | Header 1 (24B)         | Payload 1   | Header 2 (24B)         | Payload 2   |
+;   | size=64, free=0, next -+-> Header 2  | size=128, free=0, next=0             |
+;   +------------------------+-------------+------------------------+-------------+
+;                            ^ ptr1 (R12)                           ^ ptr2 (R13)
+;
+;   3. asm_free(ptr1): computes [RDI - 24] -> sets Header1.is_free = 1 (0 syscalls!)
+;   4. asm_malloc(32): walks heap_head -> finds Header1 (is_free==1 && size>=32)
+;      -> sets Header1.is_free = 0 -> returns ptr3 == ptr1 (NO sys_brk needed!)
+; ==============================================================================
 
 global _start
 
-%define SYS_WRITE 1
-%define SYS_BRK   12
-%define SYS_EXIT  60
-%define STDOUT    1
+%define SYS_WRITE 1                     ; Linux x86-64 syscall #1
+%define SYS_BRK   12                    ; Linux x86-64 syscall #12 (adjusts mm->brk)
+%define SYS_EXIT  60                    ; Linux x86-64 syscall #60
+%define STDOUT    1                     ; Standard output fd
 
 ; Size of our block header metadata (3 * 8 bytes = 24 bytes)
 %define HEADER_SIZE 24
@@ -105,29 +122,30 @@ section .data
 
     newline         db 10
 
-    ; Head of our linked list of heap chunks
+    ; Head of our linked list of heap chunks (8-byte aligned for atomic/fast QWORD access)
     align 8
-    heap_head       dq 0
-    current_brk     dq 0
+    heap_head       dq 0                ; Pointer to first block_header_t (NULL initially)
+    current_brk     dq 0                ; Cached kernel program break address
 
 section .bss
-    hex_buf         resb 16
+    hex_buf         resb 16             ; Scratch buffer for 16-char hex address formatting
 
 section .text
 
 _start:
     ; Print Title Banner
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel title_msg]
-    mov     rdx, len_title
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel title_msg]        ; Arg1 (RSI): banner string
+    mov     rdx, len_title              ; Arg2 (RDX): length
     syscall
 
     ; 1. Query initial program break: sys_brk(0)
-    mov     rax, SYS_BRK
-    xor     rdi, rdi                    ; Passing 0 returns current break address
-    syscall
-    mov     [rel current_brk], rax
+    ; Passing 0 (an invalid/lower address) causes kernel sys_brk() to return current mm->brk.
+    mov     rax, SYS_BRK                ; Syscall #12: sys_brk
+    xor     rdi, rdi                    ; Arg0 (RDI): 0 -> query current break address
+    syscall                             ; RAX = current program break VA
+    mov     [rel current_brk], rax      ; Cache initial break in .data
 
     ; Print initial break address
     mov     rax, SYS_WRITE
@@ -136,9 +154,9 @@ _start:
     mov     rdx, len_init_brk
     syscall
 
-    mov     rax, [rel current_brk]
-    lea     rdi, [rel hex_buf]
-    call    to_hex_str
+    mov     rax, [rel current_brk]      ; Load initial break for hex formatting
+    lea     rdi, [rel hex_buf]          ; Output buffer
+    call    to_hex_str                  ; Format 64-bit pointer as 16 hex digits
 
     mov     rax, SYS_WRITE
     mov     rdi, STDOUT
@@ -155,12 +173,12 @@ _start:
     ; --------------------------------------------------------------------------
     ; Test Case 1: Allocate first chunk of 64 bytes
     ; --------------------------------------------------------------------------
-    mov     rdi, 64
-    call    asm_malloc
-    mov     r12, rax                    ; r12 = ptr1
+    mov     rdi, 64                     ; Arg0 (RDI): 64-byte payload request
+    call    asm_malloc                  ; Returns payload pointer in RAX
+    mov     r12, rax                    ; Save ptr1 in callee-saved R12
 
-    ; Verify writing to allocated heap payload
-    mov     dword [r12], 0x41424344     ; "DCBA"
+    ; Verify writing to allocated heap payload (proves kernel mapped RW page!)
+    mov     dword [r12], 0x41424344     ; Write 4 bytes ("DCBA" in LE) to heap memory
 
     mov     rax, SYS_WRITE
     mov     rdi, STDOUT
@@ -168,7 +186,7 @@ _start:
     mov     rdx, len_alloc_1
     syscall
 
-    mov     rax, r12
+    mov     rax, r12                    ; Format ptr1
     lea     rdi, [rel hex_buf]
     call    to_hex_str
 
@@ -187,9 +205,9 @@ _start:
     ; --------------------------------------------------------------------------
     ; Test Case 2: Allocate second chunk of 128 bytes
     ; --------------------------------------------------------------------------
-    mov     rdi, 128
-    call    asm_malloc
-    mov     r13, rax                    ; r13 = ptr2
+    mov     rdi, 128                    ; Arg0 (RDI): 128-byte payload request
+    call    asm_malloc                  ; Expands break again
+    mov     r13, rax                    ; Save ptr2 in callee-saved R13
 
     mov     rax, SYS_WRITE
     mov     rdi, STDOUT
@@ -197,7 +215,7 @@ _start:
     mov     rdx, len_alloc_2
     syscall
 
-    mov     rax, r13
+    mov     rax, r13                    ; Format ptr2
     lea     rdi, [rel hex_buf]
     call    to_hex_str
 
@@ -216,8 +234,8 @@ _start:
     ; --------------------------------------------------------------------------
     ; Test Case 3: Free first chunk (ptr1)
     ; --------------------------------------------------------------------------
-    mov     rdi, r12
-    call    asm_free
+    mov     rdi, r12                    ; Arg0 (RDI): ptr1
+    call    asm_free                    ; Marks block 1 header as is_free = 1
 
     mov     rax, SYS_WRITE
     mov     rdi, STDOUT
@@ -228,13 +246,13 @@ _start:
     ; --------------------------------------------------------------------------
     ; Test Case 4: Allocate 32 bytes (should fit inside freed 64-byte block 1!)
     ; --------------------------------------------------------------------------
-    mov     rdi, 32
-    call    asm_malloc
-    mov     r14, rax                    ; r14 = ptr3
+    mov     rdi, 32                     ; Arg0 (RDI): 32 bytes (<= 64 bytes of block 1)
+    call    asm_malloc                  ; Walks free list, finds block 1, returns ptr1
+    mov     r14, rax                    ; Save ptr3 in R14
 
     ; If allocator properly reused block 1, r14 must equal r12!
-    cmp     r14, r12
-    jne     .error_reuse
+    cmp     r14, r12                    ; Verify ptr3 == ptr1
+    jne     .error_reuse                ; Fail if allocator unnecessarily grew heap
 
     mov     rax, SYS_WRITE
     mov     rdi, STDOUT
@@ -250,97 +268,98 @@ _start:
     syscall
 
     ; Exit cleanly
-    mov     rax, SYS_EXIT
-    xor     rdi, rdi
+    mov     rax, SYS_EXIT               ; Syscall #60: sys_exit
+    xor     rdi, rdi                    ; Arg0 (RDI): status = 0
     syscall
 
 .error_reuse:
-    mov     rax, SYS_EXIT
-    mov     rdi, 1
+    mov     rax, SYS_EXIT               ; Syscall #60: sys_exit
+    mov     rdi, 1                      ; Arg0 (RDI): status = 1 (error)
     syscall
 
 ; ==============================================================================
 ; asm_malloc(uint64_t size) -> void* payload_ptr
 ; Input:  RDI = size of requested payload in bytes
 ; Output: RAX = pointer to allocated memory payload (or 0 if failed)
+; Preserves: RBX, R12, R13 (callee-saved per SysV AMD64 ABI)
 ; ==============================================================================
 asm_malloc:
-    push    rbx
+    push    rbx                         ; Save callee-saved registers
     push    r12
     push    r13
 
-    ; Align requested size up to an 8-byte boundary
-    add     rdi, 7
-    and     rdi, ~7
-    mov     r12, rdi                    ; r12 = aligned requested size
+    ; Align requested size up to an 8-byte boundary: (size + 7) & ~7
+    add     rdi, 7                      ; Add 7 to round up
+    and     rdi, ~7                     ; Clear low 3 bits (mask = 0xFFFFFFFFFFFFFFF8)
+    mov     r12, rdi                    ; r12 = 8-byte aligned requested size
 
-    ; 1. Search free-list starting at heap_head
-    mov     rbx, [rel heap_head]
-    xor     r13, r13                    ; r13 will track the last visited block (for linking)
+    ; 1. Search free-list starting at heap_head (first-fit strategy)
+    mov     rbx, [rel heap_head]        ; rbx = curr block header
+    xor     r13, r13                    ; r13 = prev block header (for tail linking)
 
 .search_loop:
-    test    rbx, rbx
-    jz      .no_free_block_found
+    test    rbx, rbx                    ; Is curr == NULL? (macro-op fuses with jz)
+    jz      .no_free_block_found        ; Reached end of list -> must call sys_brk
 
-    ; Check if current block is free: [rbx + 8] == 1
+    ; Check if current block is free: curr->is_free == 1 (offset +8)
     cmp     qword [rbx + 8], 1
-    jne     .next_block
+    jne     .next_block                 ; Block is in use -> advance
 
-    ; Check if current block is large enough: [rbx] >= r12
+    ; Check if current block is large enough: curr->size >= r12 (offset +0)
     cmp     qword [rbx], r12
-    jae     .reuse_found
+    jae     .reuse_found                ; Unsigned >= (Above or Equal) -> reuse!
 
 .next_block:
-    mov     r13, rbx                    ; Track tail block
-    mov     rbx, [rbx + 16]             ; rbx = rbx->next
+    mov     r13, rbx                    ; prev = curr
+    mov     rbx, [rbx + 16]             ; curr = curr->next (offset +16)
     jmp     .search_loop
 
 .reuse_found:
-    ; Mark as in-use
-    mov     qword [rbx + 8], 0          ; is_free = 0
-    lea     rax, [rbx + HEADER_SIZE]    ; Return payload pointer
+    ; Mark block as in-use and return payload pointer (header + 24)
+    mov     qword [rbx + 8], 0          ; curr->is_free = 0
+    lea     rax, [rbx + HEADER_SIZE]    ; RAX = (void *)(curr + 1)
     jmp     .malloc_done
 
 .no_free_block_found:
     ; We need to expand the heap via sys_brk!
     ; New program break = current_brk + HEADER_SIZE + requested_size
-    mov     rax, [rel current_brk]
-    mov     rbx, rax                    ; rbx = old break (start of new chunk header)
+    mov     rax, [rel current_brk]      ; Load current break
+    mov     rbx, rax                    ; rbx = old break (start of new block header)
 
-    lea     rdi, [rax + HEADER_SIZE + r12]
-    mov     rax, SYS_BRK
-    syscall
+    lea     rdi, [rax + HEADER_SIZE + r12] ; Arg0 (RDI): desired new program break
+    mov     rax, SYS_BRK                ; Syscall #12: sys_brk(new_brk)
+    syscall                             ; Kernel updates mm->brk & maps new zeroed pages
 
-    ; Check if sys_brk succeeded (returned address should equal new requested break)
+    ; Check if sys_brk succeeded (kernel returns new break on success, old break on OOM)
     cmp     rax, rdi
     jne     .malloc_failed
 
     ; Update current_brk record
     mov     [rel current_brk], rax
 
-    ; Initialize new block header at rbx:
-    mov     [rbx + 0], r12              ; size
-    mov     qword [rbx + 8], 0          ; is_free = 0
-    mov     qword [rbx + 16], 0         ; next = NULL
+    ; Initialize new 24-byte block header at rbx:
+    mov     [rbx + 0], r12              ; +0:  size = aligned size
+    mov     qword [rbx + 8], 0          ; +8:  is_free = 0 (allocated)
+    mov     qword [rbx + 16], 0         ; +16: next = NULL
 
-    ; Link into the linked list
-    test    r13, r13
-    jz      .set_head
-    mov     [r13 + 16], rbx             ; tail->next = new_block
+    ; Link new block into the singly-linked list
+    test    r13, r13                    ; Was there a previous tail block?
+    jz      .set_head                   ; No -> list was empty, set heap_head
+    mov     [r13 + 16], rbx             ; Yes -> tail->next = new_block
     jmp     .return_new_payload
 
 .set_head:
-    mov     [rel heap_head], rbx
+    mov     [rel heap_head], rbx        ; heap_head = new_block
 
 .return_new_payload:
-    lea     rax, [rbx + HEADER_SIZE]
+    lea     rax, [rbx + HEADER_SIZE]    ; Return payload pointer right after 24B header
     jmp     .malloc_done
 
 .malloc_failed:
-    xor     rax, rax
+    xor     rax, rax                    ; Return NULL (0) on allocation failure
 
 .malloc_done:
-    pop     r13
+    pop     r13                         ; Restore callee-saved registers in reverse order
     pop     r12
     pop     rbx
     ret
@@ -350,12 +369,12 @@ asm_malloc:
 ; Input: RDI = pointer to memory returned by asm_malloc
 ; ==============================================================================
 asm_free:
-    test    rdi, rdi
+    test    rdi, rdi                    ; Guard against free(NULL)
     jz      .free_done
 
-    ; Locate header: payload_ptr - HEADER_SIZE
-    lea     rax, [rdi - HEADER_SIZE]
-    mov     qword [rax + 8], 1          ; Set is_free = 1
+    ; Locate header: payload_ptr - HEADER_SIZE (24 bytes before payload)
+    lea     rax, [rdi - HEADER_SIZE]    ; RAX = block_header_t *header
+    mov     qword [rax + 8], 1          ; header->is_free = 1 (available for reuse)
 
 .free_done:
     ret
@@ -364,20 +383,20 @@ asm_free:
 ; Helper: Convert 64-bit value in RAX to 16 hex characters in buffer RDI
 ; ==============================================================================
 to_hex_str:
-    mov     rcx, 16
+    mov     rcx, 16                     ; 16 nibbles in a 64-bit integer
 .hex_loop:
-    rol     rax, 4
-    mov     dl, al
-    and     dl, 0x0F
-    cmp     dl, 10
+    rol     rax, 4                      ; Rotate top 4 bits into bits [3:0]
+    mov     dl, al                      ; Extract low byte
+    and     dl, 0x0F                    ; Mask to 4-bit nibble (0..15)
+    cmp     dl, 10                      ; Decimal (0..9) or Hex (10..15)?
     jl      .is_digit
-    add     dl, 'A' - 10
+    add     dl, 'A' - 10                ; Convert 10..15 -> 'A'..'F'
     jmp     .store_char
 .is_digit:
-    add     dl, '0'
+    add     dl, '0'                     ; Convert 0..9 -> '0'..'9'
 .store_char:
-    mov     [rdi], dl
-    inc     rdi
-    dec     rcx
-    jnz     .hex_loop
+    mov     [rdi], dl                   ; Store ASCII char
+    inc     rdi                         ; Advance destination pointer
+    dec     rcx                         ; Decrement nibble count
+    jnz     .hex_loop                   ; Loop until all 16 digits written
     ret

@@ -50,12 +50,31 @@
 ;     _exit(0);
 ; }
 ; ==============================================================================
+;
+; CPU & HYPERVISOR CPUID EXECUTION VISUALIZATION:
+;
+;   Ring 3 (User Code)                CPU / Hypervisor (VM-Exit on CPUID!)
+;   +-----------------------------+   +----------------------------------------+
+;   | mov eax, 1                  |   | CPUID is an unconditional VM-Exit trap |
+;   | cpuid  (serializes pipeline)|==>| Hypervisor intercepts & sets ECX[31]=1 |
+;   | bt ecx, 31  (bit -> RFLAGS.CF)  | Bare-metal CPU keeps ECX[31]=0         |
+;   +-----------------------------+   +----------------------------------------+
+;          |
+;          |-- CF=1 (Hypervisor) --> mov eax, 0x40000000; cpuid
+;          |                         EBX[0..3] + ECX[4..7] + EDX[8..11]
+;          |                         --> 12B Vendor String ("KVMKVMKVM...", etc.)
+;          |
+;          +-- Check Bare-Metal / Nested Virtualization Extensions:
+;              1. CPUID(EAX=1)          -> bt ecx, 5  -> Intel VT-x (VMX)
+;              2. CPUID(EAX=0x80000000) -> EAX >= 0x80000001?
+;              3. CPUID(EAX=0x80000001) -> bt ecx, 2  -> AMD-V (SVM)
+; ==============================================================================
 
 global _start
 
-%define SYS_WRITE 1
-%define SYS_EXIT  60
-%define STDOUT    1
+%define SYS_WRITE 1                     ; Linux x86-64 syscall #1
+%define SYS_EXIT  60                    ; Linux x86-64 syscall #60
+%define STDOUT    1                     ; Standard output fd
 
 section .data
     title_banner    db "+================================================+", 10
@@ -94,86 +113,88 @@ section .data
     len_done        equ $ - msg_done
 
 section .bss
-    hv_sig_buffer   resb 16
+    hv_sig_buffer   resb 16             ; 12-byte hypervisor signature + null terminator
 
 section .text
 
 _start:
     ; Print Title Banner
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel title_banner]
-    mov     rdx, len_title
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel title_banner]     ; Arg1 (RSI): RIP-relative banner address
+    mov     rdx, len_title              ; Arg2 (RDX): length
     syscall
 
     ; Print checking message
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel msg_checking_hv]
-    mov     rdx, len_checking_hv
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel msg_checking_hv]  ; Arg1 (RSI): status line
+    mov     rdx, len_checking_hv        ; Arg2 (RDX): length
     syscall
 
     ; --------------------------------------------------------------------------
     ; 1. Check Hypervisor Presence: CPUID EAX = 1
+    ;    Note: CPUID is a serializing instruction that writes EAX, EBX, ECX, EDX
+    ;    (zero-extending upper 32 bits of RAX..RDX on x86-64).
     ; --------------------------------------------------------------------------
-    mov     eax, 1
-    cpuid
+    mov     eax, 1                      ; Select CPUID leaf 1 (Processor Info & Feature Bits)
+    cpuid                               ; Execute CPUID (triggers VM-Exit if inside a VM)
 
-    ; Check bit 31 of ECX (Hypervisor present bit)
-    ; In x86, bit 31 of a 32-bit register can be checked with 'bt ecx, 31' or 'test ecx, 0x80000000'
-    bt      ecx, 31
-    jc      .hypervisor_found
+    ; Check bit 31 of ECX (Hypervisor Present bit, reserved 0 on bare metal).
+    ; `bt ecx, 31` copies bit 31 into RFLAGS.CF without modifying ECX.
+    bt      ecx, 31                     ; RFLAGS.CF = ECX[31]
+    jc      .hypervisor_found           ; Jump if Carry Flag == 1 (running under hypervisor)
 
 .bare_metal_path:
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel msg_bare_metal]
-    mov     rdx, len_bare_metal
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel msg_bare_metal]   ; Arg1 (RSI): bare-metal message
+    mov     rdx, len_bare_metal         ; Arg2 (RDX): length
     syscall
-    jmp     .check_hw_extensions
+    jmp     .check_hw_extensions        ; Continue to VT-x / AMD-V feature checks
 
 .hypervisor_found:
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel msg_in_vm]
-    mov     rdx, len_in_vm
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel msg_in_vm]        ; Arg1 (RSI): VM detected message
+    mov     rdx, len_in_vm              ; Arg2 (RDX): length
     syscall
 
     ; --------------------------------------------------------------------------
     ; 2. Query Hypervisor Signature Leaf: CPUID EAX = 0x40000000
     ; --------------------------------------------------------------------------
-    mov     eax, 0x40000000
-    cpuid
+    mov     eax, 0x40000000             ; Standard hypervisor CPUID base leaf
+    cpuid                               ; Returns max HV leaf in EAX, 12-char vendor in EBX:ECX:EDX
 
-    ; Return registers contain 12-byte hypervisor string:
-    ; EBX = bytes 0..3
-    ; ECX = bytes 4..7
-    ; EDX = bytes 8..11
-    lea     rdi, [rel hv_sig_buffer]
-    mov     [rdi + 0], ebx
-    mov     [rdi + 4], ecx
-    mov     [rdi + 8], edx
-    mov     byte [rdi + 12], 0          ; Null terminator
+    ; Store 12-byte little-endian ASCII hypervisor signature into hv_sig_buffer:
+    ;   EBX = bytes 0..3  (e.g. "KVMK" or "VMwa" or "Micr")
+    ;   ECX = bytes 4..7  (e.g. "VMKV" or "reVM" or "osof")
+    ;   EDX = bytes 8..11 (e.g. "M\0\0\0" or "ware" or "t Hv")
+    lea     rdi, [rel hv_sig_buffer]    ; Destination pointer in .bss
+    mov     [rdi + 0], ebx              ; Write 4 bytes from EBX
+    mov     [rdi + 4], ecx              ; Write 4 bytes from ECX
+    mov     [rdi + 8], edx              ; Write 4 bytes from EDX
+    mov     byte [rdi + 12], 0          ; Null terminator for safety
 
     ; Print Signature Prefix
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel msg_sig_prefix]
-    mov     rdx, len_sig_prefix
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel msg_sig_prefix]   ; Arg1 (RSI): prefix
+    mov     rdx, len_sig_prefix         ; Arg2 (RDX): length
     syscall
 
     ; Print 12-byte signature
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel hv_sig_buffer]
-    mov     rdx, 12
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel hv_sig_buffer]    ; Arg1 (RSI): 12-byte signature
+    mov     rdx, 12                     ; Arg2 (RDX): 12 bytes
     syscall
 
     ; Print Signature Suffix
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel msg_sig_suffix]
-    mov     rdx, len_sig_suffix
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel msg_sig_suffix]   ; Arg1 (RSI): "\"\n"
+    mov     rdx, len_sig_suffix         ; Arg2 (RDX): length
     syscall
 
     ; --------------------------------------------------------------------------
@@ -181,61 +202,61 @@ _start:
     ; --------------------------------------------------------------------------
 .check_hw_extensions:
     ; Check Intel VT-x (VMX): CPUID EAX = 1 -> ECX[bit 5]
-    mov     eax, 1
-    cpuid
-    bt      ecx, 5
-    jc      .vtx_supported
+    mov     eax, 1                      ; Select leaf 1
+    cpuid                               ; Refresh feature flags in ECX
+    bt      ecx, 5                      ; RFLAGS.CF = ECX[5] (VMX support bit)
+    jc      .vtx_supported              ; If CF=1, Intel VT-x is supported
 
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel msg_vtx_no]
-    mov     rdx, len_vtx_no
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel msg_vtx_no]       ; Arg1 (RSI): VT-x not supported
+    mov     rdx, len_vtx_no             ; Arg2 (RDX): length
     syscall
     jmp     .check_amd_svm
 
 .vtx_supported:
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel msg_vtx_yes]
-    mov     rdx, len_vtx_yes
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel msg_vtx_yes]      ; Arg1 (RSI): VT-x supported
+    mov     rdx, len_vtx_yes            ; Arg2 (RDX): length
     syscall
 
 .check_amd_svm:
     ; Check AMD extended CPUID support: CPUID EAX = 0x80000000
-    mov     eax, 0x80000000
-    cpuid
-    cmp     eax, 0x80000001
-    jb      .svm_not_supported          ; Extended function not supported
+    mov     eax, 0x80000000             ; Query highest supported extended CPUID leaf
+    cpuid                               ; EAX = max extended leaf
+    cmp     eax, 0x80000001             ; Unsigned compare: is leaf 0x80000001 available?
+    jb      .svm_not_supported          ; Jump if Below (CF=1): extended leaf not supported
 
     ; Check AMD-V (SVM): CPUID EAX = 0x80000001 -> ECX[bit 2]
-    mov     eax, 0x80000001
-    cpuid
-    bt      ecx, 2
-    jc      .svm_supported
+    mov     eax, 0x80000001             ; Select extended processor feature leaf
+    cpuid                               ; ECX[2] = SVM (Secure Virtual Machine) bit
+    bt      ecx, 2                      ; RFLAGS.CF = ECX[2]
+    jc      .svm_supported              ; If CF=1, AMD-V is supported
 
 .svm_not_supported:
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel msg_svm_no]
-    mov     rdx, len_svm_no
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel msg_svm_no]       ; Arg1 (RSI): SVM not supported
+    mov     rdx, len_svm_no             ; Arg2 (RDX): length
     syscall
     jmp     .finish
 
 .svm_supported:
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel msg_svm_yes]
-    mov     rdx, len_svm_yes
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel msg_svm_yes]      ; Arg1 (RSI): SVM supported
+    mov     rdx, len_svm_yes            ; Arg2 (RDX): length
     syscall
 
 .finish:
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT
-    lea     rsi, [rel msg_done]
-    mov     rdx, len_done
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT                 ; Arg0 (RDI): stdout
+    lea     rsi, [rel msg_done]         ; Arg1 (RSI): completion message
+    mov     rdx, len_done               ; Arg2 (RDX): length
     syscall
 
     ; Clean exit
-    mov     rax, SYS_EXIT
-    xor     rdi, rdi                    ; Exit code 0
+    mov     rax, SYS_EXIT               ; Syscall #60: sys_exit
+    xor     rdi, rdi                    ; Arg0 (RDI): exit code 0
     syscall

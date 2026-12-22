@@ -61,6 +61,27 @@
 ;     _exit(0);
 ; }
 ; ==============================================================================
+;
+; CPU CACHE-LINE & LOCK-FREE SPSC EXECUTION VISUALIZATION:
+;
+;   L1 Cache-Line Isolation (align 64 + 56B pad -> ZERO False Sharing):
+;   +----------------------------------+  +----------------------------------+
+;   | Cache Line A (64 bytes):         |  | Cache Line B (64 bytes):         |
+;   |   producer_tail (8B) + 56B pad   |  |   consumer_head (8B) + 56B pad   |
+;   +----------------------------------+  +----------------------------------+
+;          ^ (Owned M-state by Core A)           ^ (Owned M-state by Core B)
+;
+;   Producer (Core A)                     Consumer (Core B via sys_clone)
+;   +-------------------------------+     +---------------------------------+
+;   | 1. Check (tail - head) < 1024 |     | 1. Check head != tail           |
+;   |    (if full -> `pause` spin)  |     |    (if empty -> `pause` spin)   |
+;   | 2. ring_slots[tail & 1023]=val|====>| 2. val = ring_slots[head & 1023]|
+;   | 3. producer_tail = tail + 1   |     | 3. local_sum += val             |
+;   |    (x86-64 TSO: store-store   |     | 4. consumer_head = head + 1     |
+;   |     order, 0 LOCK/MFENCE!)    |     |    (releases slot to Producer)  |
+;   +-------------------------------+     +---------------------------------+
+;   Streams 1,000,000 items (sum = 500,000,500,000) with ZERO mutexes/syscalls!
+; ==============================================================================
 
 global _start
 
@@ -237,31 +258,33 @@ _start:
     mov r13, 1                          ; r13 = current item (1..TOTAL_ITEMS)
 
 .producer_loop:
-    ; Read current tail
+    ; Read current tail (owned exclusively by Producer -> L1 hit!)
     mov rax, [producer_tail]
 
 .wait_for_slot:
     ; Check available capacity: if (tail - head) >= RING_CAPACITY, ring is full
-    mov rbx, [consumer_head]
-    mov rcx, rax
-    sub rcx, rbx                        ; rcx = queue occupancy
-    cmp rcx, RING_CAPACITY
-    jl .slot_available
+    mov rbx, [consumer_head]            ; Load Consumer's head index
+    mov rcx, rax                        ; Copy tail
+    sub rcx, rbx                        ; rcx = queue occupancy (tail - head)
+    cmp rcx, RING_CAPACITY              ; Is ring full (>= 1024)?
+    jl .slot_available                  ; No -> slot is free
 
-    pause                               ; Spin-wait hint to CPU pipeline
+    pause                               ; Spin-wait hint: reduces power & memory-order flush
     jmp .wait_for_slot
 
 .slot_available:
-    ; Write item to ring_slots[tail & RING_MASK]
+    ; Write item to ring_slots[tail & RING_MASK] (power-of-2 bitmask = fast modulo!)
     mov rdx, rax
-    and rdx, RING_MASK
-    mov [ring_slots + rdx*8], r13
+    and rdx, RING_MASK                  ; rdx = tail & 1023
+    mov [ring_slots + rdx*8], r13       ; Store 8-byte item into ring slot
 
-    ; Advance producer_tail: on x86-64, writes are not reordered with older writes
+    ; Advance producer_tail:
+    ; On x86-64 TSO, stores are never reordered with older stores, so the item write
+    ; above is guaranteed visible to Consumer before producer_tail becomes tail + 1!
     inc rax
-    mov [producer_tail], rax
+    mov [producer_tail], rax            ; Publish item to Consumer (release semantics)
 
-    inc r13
+    inc r13                             ; Next item (1..1,000,000)
     cmp r13, TOTAL_ITEMS
     jle .producer_loop
 
@@ -349,33 +372,33 @@ _start:
 ; CONSUMER THREAD: Dequeues elements and accumulates checksum
 ; ------------------------------------------------------------------------------
 consumer_thread_entry:
-    xor r14, r14                        ; r14 = local checksum accumulator
+    xor r14, r14                        ; r14 = local checksum accumulator (register-only!)
     xor r15, r15                        ; r15 = local items consumed (0..TOTAL_ITEMS-1)
 
 .consumer_loop:
-    ; Read current head
+    ; Read current head (owned exclusively by Consumer -> L1 hit!)
     mov rax, [consumer_head]
 
 .wait_for_item:
     ; Check if ring has elements: if (head == tail), ring is empty
-    mov rbx, [producer_tail]
-    cmp rax, rbx
+    mov rbx, [producer_tail]            ; Load Producer's published tail
+    cmp rax, rbx                        ; head != tail means >= 1 item ready
     jne .item_available
 
-    pause
+    pause                               ; Spin-wait hint while queue is empty
     jmp .wait_for_item
 
 .item_available:
     ; Read item from ring_slots[head & RING_MASK]
     mov rdx, rax
-    and rdx, RING_MASK
-    mov rcx, [ring_slots + rdx*8]
+    and rdx, RING_MASK                  ; rdx = head & 1023
+    mov rcx, [ring_slots + rdx*8]       ; Load 8-byte item from ring slot
 
-    add r14, rcx                        ; accumulate checksum
+    add r14, rcx                        ; Accumulate checksum in R14
 
-    ; Advance consumer_head
+    ; Advance consumer_head (x86-64 TSO: earlier load completes before this store)
     inc rax
-    mov [consumer_head], rax
+    mov [consumer_head], rax            ; Release slot back to Producer
 
     inc r15
     cmp r15, TOTAL_ITEMS

@@ -57,6 +57,27 @@
 ;     _exit(0);
 ; }
 ; ==============================================================================
+;
+; CPU & KERNEL VFS INOTIFY EXECUTION VISUALIZATION:
+;
+;   User Space (Ring 3)                 Kernel Space (VFS + fsnotify)
+;   +-------------------------------+   +------------------------------------+
+;   | 1. sys_inotify_init1(0)       |==>| Allocates inotify_group -> ifd     |
+;   | 2. sys_inotify_add_watch(".") |==>| Attaches mark to "." inode -> wd   |
+;   | 3. sys_open("inotify_test.tmp"|==>| VFS creates dentry/inode           |
+;   |             , O_CREAT)        |   | -> fsnotify_create() queues event! |
+;   +-------------------------------+   +------------------------------------+
+;                    |                                    |
+;                    v                                    v
+;   +-------------------------------+   +------------------------------------+
+;   | 4. sys_read(ifd, event_buf)   |<==| Copies binary struct inotify_event |
+;   +-------------------------------+   +------------------------------------+
+;   event_buf layout in .bss:
+;   +--------+--------+--------+--------+------------------------------------+
+;   | +0: wd |+4: mask|+8:cooki|+12: len| +16: name[] ("inotify_test.tmp\0") |
+;   | (4B)   | (4B)   | (4B)   | (4B)   | (variable, null-padded)            |
+;   +--------+--------+--------+--------+------------------------------------+
+; ==============================================================================
 
 global _start
 
@@ -238,9 +259,9 @@ _start:
     mov     rdx, len_wd_label
     syscall
 
-    lea     rsi, [rel event_buf]
-    movsxd  rdi, dword [rsi]
-    call    print_uint64
+    lea     rsi, [rel event_buf]        ; Base pointer to struct inotify_event
+    movsxd  rdi, dword [rsi]            ; Sign-extend 32-bit event->wd to 64-bit RDI
+    call    print_uint64                ; Print watch descriptor in decimal
 
     mov     rax, SYS_WRITE
     mov     rdi, STDOUT_FILENO
@@ -249,10 +270,10 @@ _start:
     syscall
 
     ; Check if mask contains IN_CREATE (bit 8 = 0x100)
-    lea     rsi, [rel event_buf]
-    mov     eax, [rsi + 4]
-    test    eax, IN_CREATE
-    jz      .print_name_only
+    lea     rsi, [rel event_buf]        ; Base pointer to struct inotify_event
+    mov     eax, [rsi + 4]              ; Load 32-bit event->mask (zero-extended into RAX)
+    test    eax, IN_CREATE              ; Bitwise AND with 0x100 (updates ZF)
+    jz      .print_name_only            ; Skip IN_CREATE banner if bit 8 is 0
 
     mov     rax, SYS_WRITE
     mov     rdi, STDOUT_FILENO
@@ -268,12 +289,12 @@ _start:
     mov     rdx, len_name_label
     syscall
 
-    lea     rsi, [rel event_buf + 16]   ; event->name
-    call    str_len
-    mov     rdx, rax
-    mov     rax, SYS_WRITE
-    mov     rdi, STDOUT_FILENO
-    lea     rsi, [rel event_buf + 16]
+    lea     rsi, [rel event_buf + 16]   ; event->name (starts at byte offset +16)
+    call    str_len                     ; Returns string length in RAX
+    mov     rdx, rax                    ; Arg2 (RDX): byte length
+    mov     rax, SYS_WRITE              ; Syscall #1: sys_write
+    mov     rdi, STDOUT_FILENO          ; Arg0 (RDI): stdout
+    lea     rsi, [rel event_buf + 16]   ; Arg1 (RSI): event->name
     syscall
 
     mov     rax, SYS_WRITE
@@ -289,18 +310,18 @@ _start:
     mov     rdx, len_cleanup
     syscall
 
-    mov     rax, SYS_UNLINK
+    mov     rax, SYS_UNLINK             ; Syscall #87: sys_unlink("inotify_test.tmp")
     lea     rdi, [rel test_filename]
     syscall
 
     ; Remove watch: sys_inotify_rm_watch(inotify_fd, watch_wd)
-    mov     rax, SYS_INOTIFY_RM_WATCH
-    mov     rdi, [rel inotify_fd]
-    mov     rsi, [rel watch_wd]
+    mov     rax, SYS_INOTIFY_RM_WATCH   ; Syscall #255
+    mov     rdi, [rel inotify_fd]       ; Arg0 (RDI): ifd
+    mov     rsi, [rel watch_wd]         ; Arg1 (RSI): wd
     syscall
 
     ; Close inotify_fd
-    mov     rax, SYS_CLOSE
+    mov     rax, SYS_CLOSE              ; Syscall #3: sys_close
     mov     rdi, [rel inotify_fd]
     syscall
 

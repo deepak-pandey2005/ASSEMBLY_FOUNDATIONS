@@ -63,6 +63,29 @@
 ;     _exit(0);
 ; }
 ; ==============================================================================
+;
+; CPU PMU & KERNEL EXECUTION VISUALIZATION (sys_perf_event_open + RDTSC):
+;
+;   User Space (Ring 3)                 Kernel / CPU PMU Hardware (Ring 0)
+;   +-------------------------------+   +------------------------------------+
+;   | attr_inst, attr_cycl (144B)   |   |                                    |
+;   | sys_perf_event_open(298)      |==>| Allocates IA32_PMC0 (Instructions) |
+;   |   (exclude_kernel=1, hv=1)    |   |           IA32_PMC1 (CPU Cycles)   |
+;   | ioctl(RESET) + ioctl(ENABLE)  |==>| Clears & starts hardware counters  |
+;   +-------------------------------+   +------------------------------------+
+;                    |                                    | (Counting in HW)
+;                    v                                    v
+;   +-------------------------------+   +------------------------------------+
+;   | run_workload (1,000,000x):    |   | PMU retires instructions & cycles  |
+;   |   add rax, rcx                |   | in silicon (0 overhead!)           |
+;   |   lea rbx, [rbx + rax*2 + 1]  |   |                                    |
+;   |   xor rax, 0x5A5A             |   | (If PMU restricted -> RDTSC        |
+;   |   sub rcx, 1; jnz .loop       |   |  reads 64-bit TSC in EDX:EAX)      |
+;   +-------------------------------+   +------------------------------------+
+;                    |
+;                    v
+;   | ioctl(DISABLE) + sys_read(8B) |==> IPC = (count_inst * 100) / count_cycl
+; ==============================================================================
 
 global _start
 
@@ -179,16 +202,17 @@ _start:
     mov rdx, msg_opening_len
     call print_str
 
-    ; Zero-out attr_inst and attr_cycl
-    mov rdi, attr_inst
-    mov rcx, PERF_ATTR_SIZE
-    xor al, al
-    rep stosb
+    ; Zero-out attr_inst and attr_cycl (144 bytes each)
+    ; `rep stosb` writes AL (0) to [RDI], increments RDI, decrements RCX until RCX==0.
+    mov rdi, attr_inst                  ; Destination: struct perf_event_attr for instructions
+    mov rcx, PERF_ATTR_SIZE             ; Count = 144 bytes
+    xor al, al                          ; Fill byte = 0
+    rep stosb                           ; Zero-fill attr_inst
 
-    mov rdi, attr_cycl
-    mov rcx, PERF_ATTR_SIZE
-    xor al, al
-    rep stosb
+    mov rdi, attr_cycl                  ; Destination: struct perf_event_attr for cycles
+    mov rcx, PERF_ATTR_SIZE             ; Count = 144 bytes
+    xor al, al                          ; Fill byte = 0
+    rep stosb                           ; Zero-fill attr_cycl
 
     ; --- Setup attr_inst (PERF_COUNT_HW_INSTRUCTIONS) ---
     ; attr_inst.type = PERF_TYPE_HARDWARE (0) -> offset 0
@@ -197,7 +221,7 @@ _start:
     mov dword [attr_inst + 4], PERF_ATTR_SIZE
     ; attr_inst.config = PERF_COUNT_HW_INSTRUCTIONS (1) -> offset 8
     mov qword [attr_inst + 8], PERF_COUNT_HW_INSTRUCTIONS
-    ; attr_inst.flags = PERF_ATTR_FLAGS (0x61) -> offset 40
+    ; attr_inst.flags = PERF_ATTR_FLAGS (0x61) -> offset 40 (disabled|exclude_kernel|exclude_hv)
     mov qword [attr_inst + 40], PERF_ATTR_FLAGS
 
     ; --- Setup attr_cycl (PERF_COUNT_HW_CPU_CYCLES) ---
@@ -208,17 +232,17 @@ _start:
 
     ; --- Syscall: perf_event_open for Instructions ---
     ; sys_perf_event_open(&attr_inst, pid=0, cpu=-1, group_fd=-1, flags=0)
-    mov rax, SYS_PERF_EVENT_OPEN
-    mov rdi, attr_inst
-    xor rsi, rsi        ; pid = 0 (calling thread)
-    mov rdx, -1         ; cpu = -1 (any cpu)
-    mov r10, -1         ; group_fd = -1 (leader)
-    xor r8, r8          ; flags = 0
-    syscall
+    mov rax, SYS_PERF_EVENT_OPEN        ; Syscall #298
+    mov rdi, attr_inst                  ; Arg0 (RDI): struct perf_event_attr *
+    xor rsi, rsi                        ; Arg1 (RSI): pid = 0 (calling thread)
+    mov rdx, -1                         ; Arg2 (RDX): cpu = -1 (any CPU)
+    mov r10, -1                         ; Arg3 (R10): group_fd = -1 (standalone counter)
+    xor r8, r8                          ; Arg4 (R8):  flags = 0
+    syscall                             ; Returns perf fd in RAX (or -EACCES/-EPERM)
 
-    cmp rax, 0
-    jl .pmu_unsupported
-    mov [fd_inst], rax
+    cmp rax, 0                          ; Check if PMU access is permitted
+    jl .pmu_unsupported                 ; Negative -> fall back to user-space RDTSC
+    mov [fd_inst], rax                  ; Save instructions counter fd
 
     ; --- Syscall: perf_event_open for Cycles ---
     mov rax, SYS_PERF_EVENT_OPEN
@@ -413,17 +437,18 @@ _start:
     call print_str
 
     ; Measure with RDTSC fallback
+    ; `rdtsc` writes 64-bit Time Stamp Counter split across EDX (high 32) and EAX (low 32).
     rdtsc
-    shl rdx, 32
-    or rax, rdx
-    mov r12, rax        ; start tsc
+    shl rdx, 32                         ; Shift high 32 bits into RDX[63:32]
+    or rax, rdx                         ; Combine into 64-bit timestamp in RAX
+    mov r12, rax                        ; Save start TSC in callee-saved R12
 
     call run_workload
 
-    rdtsc
+    rdtsc                               ; Read end Time Stamp Counter
     shl rdx, 32
     or rax, rdx
-    sub rax, r12        ; elapsed tsc cycles
+    sub rax, r12                        ; RAX = elapsed TSC cycles
 
     mov rsi, msg_cycl_label
     mov rdx, msg_cycl_label_len
@@ -450,14 +475,14 @@ run_workload:
     push rcx
     push rdx
 
-    mov rcx, 1000000
-    xor rax, rax
-    xor rbx, rbx
+    mov rcx, 1000000                    ; 1M iterations
+    xor rax, rax                        ; Zero accumulator RAX
+    xor rbx, rbx                        ; Zero accumulator RBX
 .loop:
-    add rax, rcx
-    lea rbx, [rbx + rax*2 + 1]
-    xor rax, 0x5A5A
-    sub rcx, 1
+    add rax, rcx                        ; Integer ALU add
+    lea rbx, [rbx + rax*2 + 1]          ; AGU 3-operand fused multiply-add (rbx + 2*rax + 1)
+    xor rax, 0x5A5A                     ; Bitwise XOR mix
+    sub rcx, 1                          ; Decrement loop counter (macro-op fuses with jnz)
     jnz .loop
 
     pop rdx
