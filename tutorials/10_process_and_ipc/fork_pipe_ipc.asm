@@ -5,6 +5,25 @@
 ; Assembler: NASM
 ;
 ; ==============================================================================
+; CPU Execution Visual — sys_pipe + sys_fork (Copy-on-Write) & Kernel Pipe IPC:
+;
+;   ┌─────────────────────────────────────────────────────────────────────────┐
+;   │ 1. sys_pipe(pipefds): Kernel creates ring buffer; [0]=r_fd, [1]=w_fd    │
+;   │ 2. sys_fork():        Kernel clones task_struct + COW page tables:      │
+;   │                                                                         │
+;   │      [Parent: RAX = child_pid > 0]        [Child: RAX = 0]              │
+;   │        │ cmp rax, 0; je .child_code         │ cmp rax, 0; je (TAKEN)    │
+;   │        ▼ (fall-through)                     ▼                           │
+;   │      close(pipefds[1])                    close(pipefds[0])             │
+;   │      read(pipefds[0], read_buf, 128) <═══ write(pipefds[1], msg, len)   │
+;   │        │ (blocks until data)                │ (wakes parent waitqueue)  │
+;   │        ▼                                    ▼                           │
+;   │      write(1, "[Parent received]: ")      close(pipefds[1])             │
+;   │      write(1, read_buf, bytes_in)         sys_exit(0)                   │
+;   │      sys_wait4(-1, 0, 0, 0) <── reaps zombie child                      │
+;   │      sys_exit(0)                                                        │
+;   └─────────────────────────────────────────────────────────────────────────┘
+; ==============================================================================
 ; Equivalent C Code:
 ; ------------------------------------------------------------------------------
 ; #include <unistd.h>
@@ -60,19 +79,19 @@ _start:
     ; 1. CREATE PIPE
     ; C equivalent: int pipefds[2]; pipe(pipefds);
     ; --------------------------------------------------------------------------
-    mov rax, 22                 ; rax = SYS_pipe (22)
-    mov rdi, pipefds            ; rdi = int pipefd[2]
-    syscall
+    mov rax, 22                 ; RAX = SYS_pipe (22)
+    mov rdi, pipefds            ; RDI = &pipefds[0] (2 x 32-bit int array in .bss)
+    syscall                     ; Ring-3 -> Ring-0: kernel populates pipefds[0] (read) & [1] (write)
 
     ; --------------------------------------------------------------------------
     ; 2. FORK PROCESS
     ; C equivalent: pid_t pid = fork();
     ; --------------------------------------------------------------------------
-    mov rax, 57                 ; rax = SYS_fork (57)
-    syscall
+    mov rax, 57                 ; RAX = SYS_fork (57)
+    syscall                     ; Ring-3 -> Ring-0: clones process; RAX=child_pid in parent, 0 in child
 
-    cmp rax, 0
-    je  .child_code             ; if (pid == 0) goto child_code;
+    cmp rax, 0                  ; Virtual sub (RAX - 0): sets ZF=1 in child, ZF=0 in parent
+    je  .child_code             ; Child branches to .child_code; parent falls through
     ; Otherwise, pid > 0 (child PID), we are in the parent!
 
 .parent_code:
@@ -84,51 +103,51 @@ _start:
     ;   close(pipefds[0]);
     ; --------------------------------------------------------------------------
     ; Close unused write-end in parent
-    mov rax, 3                  ; sys_close
-    mov edi, [pipefds + 4]      ; int fd = pipefds[1] (write end)
-    syscall
+    mov rax, 3                  ; RAX = SYS_close (3)
+    mov edi, [pipefds + 4]      ; EDI = pipefds[1] (32-bit fd load zero-extends RDI[63:32])
+    syscall                     ; Ring-3 -> Ring-0: close write end so EOF works properly
 
     ; Read message sent by child from read-end
-    mov rax, 0                  ; sys_read
-    mov edi, [pipefds]          ; int fd = pipefds[0] (read end)
-    mov rsi, read_buf           ; buffer
-    mov rdx, 128                ; max count
-    syscall
-    mov [bytes_in], rax         ; bytes_in = rax;
+    mov rax, 0                  ; RAX = SYS_read (0)
+    mov edi, [pipefds]          ; EDI = pipefds[0] (32-bit read-end fd, zero-extends RDI)
+    mov rsi, read_buf           ; RSI = &read_buf[0]
+    mov rdx, 128                ; RDX = max bytes (128)
+    syscall                     ; Ring-3 -> Ring-0: sleeps until child writes; RAX = bytes read
+    mov [bytes_in], rax         ; Save byte count -> .bss[bytes_in]
 
     ; Print parent header "[Parent received]: "
-    mov rax, 1                  ; sys_write
-    mov rdi, 1                  ; stdout
-    mov rsi, parent_hdr
-    mov rdx, parent_len
-    syscall
+    mov rax, 1                  ; RAX = SYS_write (1)
+    mov rdi, 1                  ; RDI = STDOUT_FILENO (1)
+    mov rsi, parent_hdr         ; RSI = &parent_hdr[0]
+    mov rdx, parent_len         ; RDX = 19 bytes
+    syscall                     ; Ring-3 -> Ring-0: writes header to stdout
 
     ; Print message received through pipe
-    mov rax, 1                  ; sys_write
-    mov rdi, 1                  ; stdout
-    mov rsi, read_buf
-    mov rdx, [bytes_in]
-    syscall
+    mov rax, 1                  ; RAX = SYS_write (1)
+    mov rdi, 1                  ; RDI = STDOUT_FILENO (1)
+    mov rsi, read_buf           ; RSI = &read_buf[0]
+    mov rdx, [bytes_in]         ; RDX = bytes_in (loaded from .bss)
+    syscall                     ; Ring-3 -> Ring-0: writes child's message to stdout
 
     ; Close read-end
-    mov rax, 3
-    mov edi, [pipefds]
-    syscall
+    mov rax, 3                  ; RAX = SYS_close (3)
+    mov edi, [pipefds]          ; EDI = pipefds[0] (zero-extends RDI)
+    syscall                     ; Ring-3 -> Ring-0: closes read end
 
     ; Wait for child to exit: sys_wait4(-1, 0, 0, 0)
     ; C equivalent: wait(NULL);
-    mov rax, 61                 ; sys_wait4
-    mov rdi, -1                 ; pid = -1 (any child)
-    xor rsi, rsi                ; status = NULL
-    xor rdx, rdx                ; options = 0
-    xor r10, r10                ; rusage = NULL
-    syscall
+    mov rax, 61                 ; RAX = SYS_wait4 (61)
+    mov rdi, -1                 ; RDI = -1 (wait for any child process)
+    xor rsi, rsi                ; RSI = NULL (ignore exit status)
+    xor rdx, rdx                ; RDX = 0 (options)
+    xor r10, r10                ; R10 = NULL (rusage; note R10 is 4th syscall arg!)
+    syscall                     ; Ring-3 -> Ring-0: blocks until child exits, reaps zombie
 
     ; Parent exit
     ; C equivalent: _exit(0);
-    mov rax, 60
-    xor rdi, rdi
-    syscall
+    mov rax, 60                 ; RAX = SYS_exit (60)
+    xor rdi, rdi                ; RDI = 0 (status = 0)
+    syscall                     ; Ring-3 -> Ring-0: parent terminates
 
 .child_code:
     ; --------------------------------------------------------------------------
@@ -140,24 +159,24 @@ _start:
     ;   _exit(0);
     ; --------------------------------------------------------------------------
     ; Close unused read-end in child
-    mov rax, 3                  ; sys_close
-    mov edi, [pipefds]          ; pipefds[0]
-    syscall
+    mov rax, 3                  ; RAX = SYS_close (3)
+    mov edi, [pipefds]          ; EDI = pipefds[0] (zero-extends RDI)
+    syscall                     ; Ring-3 -> Ring-0: child closes unused read end
 
     ; Write message to pipe write-end
-    mov rax, 1                  ; sys_write
-    mov edi, [pipefds + 4]      ; pipefds[1] (write end)
-    mov rsi, msg_child          ; string buffer
-    mov rdx, len_child          ; length
-    syscall
+    mov rax, 1                  ; RAX = SYS_write (1)
+    mov edi, [pipefds + 4]      ; EDI = pipefds[1] (write-end fd, zero-extends RDI)
+    mov rsi, msg_child          ; RSI = &msg_child[0]
+    mov rdx, len_child          ; RDX = 49 bytes
+    syscall                     ; Ring-3 -> Ring-0: copies bytes into kernel pipe buffer
 
     ; Close write-end
-    mov rax, 3
-    mov edi, [pipefds + 4]
-    syscall
+    mov rax, 3                  ; RAX = SYS_close (3)
+    mov edi, [pipefds + 4]      ; EDI = pipefds[1]
+    syscall                     ; Ring-3 -> Ring-0: closes write end (signals EOF to reader)
 
     ; Child exit
     ; C equivalent: _exit(0);
-    mov rax, 60
-    xor rdi, rdi
-    syscall
+    mov rax, 60                 ; RAX = SYS_exit (60)
+    xor rdi, rdi                ; RDI = 0 (status = 0)
+    syscall                     ; Ring-3 -> Ring-0: child terminates -> sends SIGCHLD to parent

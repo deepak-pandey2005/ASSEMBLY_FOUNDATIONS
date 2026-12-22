@@ -5,6 +5,24 @@
 ; Assembler: NASM
 ;
 ; ==============================================================================
+; CPU Execution Visual — Two-Pointer In-Place Byte Swap & Callee-Saved Stack:
+;
+;   ┌─────────────────────────────────────────────────────────────────────────┐
+;   │ reverse_string(RDI = &msg):                                             │
+;   │   Stack: push rbx; push r12; push r13 (preserves callee-saved regs)     │
+;   │   R12 = &msg[0] (left ptr)                                              │
+;   │   call strlen ──> RAX = 15 ──> R13 = 15                                 │
+;   │   lea rbx, [r12 + r13 - 1] ──> RBX = &msg[14] (right ptr via AGU)       │
+;   │                                                                         │
+;   │   .rev_loop (while R12 < RBX):                                          │
+;   │     msg: [ 'A' | 's' | ... | 's' | '!' ]                                │
+;   │            ^R12                    ^RBX                                 │
+;   │     mov al,[r12]; mov dl,[rbx]; mov [r12],dl; mov [rbx],al (8b swap)    │
+;   │     inc r12; dec rbx (converge toward center until R12 >= RBX)          │
+;   │                                                                         │
+;   │ Epilog: pop r13; pop r12; pop rbx; ret ──> writes "!skcoR ylbmessA\n"   │
+;   └─────────────────────────────────────────────────────────────────────────┘
+; ==============================================================================
 ; Equivalent C Code:
 ; ------------------------------------------------------------------------------
 ; #include <unistd.h>
@@ -57,52 +75,52 @@ global _start
 ; Returns length in RAX
 ; ------------------------------------------------------------------------------
 strlen:
-    xor rax, rax                ; size_t len = 0;
+    xor rax, rax                ; RAX = 0 (length counter; dependency-breaking zero idiom)
 .loop:
-    cmp byte [rdi + rax], 0     ; if (str[len] == '\0') break;
-    je .done
-    inc rax                     ; len++;
-    jmp .loop
+    cmp byte [rdi + rax], 0     ; L1d byte read: compare *(RDI + RAX) with '\0' (fuses with je)
+    je .done                    ; Exit loop if ZF == 1 (null terminator reached)
+    inc rax                     ; RAX++ (advance offset)
+    jmp .loop                   ; Back-edge jump
 .done:
-    ret                         ; return len;
+    ret                         ; Return strlen in RAX; pop return RIP
 
 ; ------------------------------------------------------------------------------
 ; reverse_string: Reverses null-terminated string in RDI in-place
 ; Signature (C): void my_reverse_string(char *str)
 ; ------------------------------------------------------------------------------
 reverse_string:
-    push rbx                    ; preserve callee-saved registers
-    push r12
-    push r13
+    push rbx                    ; Save callee-saved RBX on stack (SysV ABI requirement)
+    push r12                    ; Save callee-saved R12 on stack
+    push r13                    ; Save callee-saved R13 on stack
 
-    mov r12, rdi                ; char *left = str;
-    call strlen
-    mov r13, rax                ; size_t len = strlen(str);
+    mov r12, rdi                ; R12 = left pointer (&str[0]); survives call strlen
+    call strlen                 ; RAX = strlen(RDI)
+    mov r13, rax                ; R13 = len
 
-    test r13, r13
-    jle .done_rev               ; if (len <= 0) return;
+    test r13, r13               ; Check if len <= 0 (sets SF/ZF, clears CF/OF)
+    jle .done_rev               ; Empty string: skip reversal loop
 
-    lea rbx, [r12 + r13 - 1]    ; char *right = str + len - 1;
+    lea rbx, [r12 + r13 - 1]    ; RBX = right pointer (&str[len - 1]) via AGU
 
 .rev_loop:
-    cmp r12, rbx                ; while (left < right)
-    jge .done_rev
+    cmp r12, rbx                ; Compare left vs right pointers (fuses with jge)
+    jge .done_rev               ; Done when pointers meet or cross (R12 >= RBX)
 
     ; Swap bytes: char tmp = *left; *left = *right; *right = tmp;
-    mov al, [r12]
-    mov dl, [rbx]
-    mov [r12], dl
-    mov [rbx], al
+    mov al, [r12]               ; Load 8-bit *left -> AL (low byte of RAX)
+    mov dl, [rbx]               ; Load 8-bit *right -> DL (low byte of RDX)
+    mov [r12], dl               ; Store *right -> *left
+    mov [rbx], al               ; Store *left -> *right
 
-    inc r12                     ; left++;
-    dec rbx                     ; right--;
-    jmp .rev_loop
+    inc r12                     ; left++ (advance forward)
+    dec rbx                     ; right-- (step backward)
+    jmp .rev_loop               ; Continue inward
 
 .done_rev:
-    pop r13                     ; restore callee-saved registers
-    pop r12
-    pop rbx
-    ret
+    pop r13                     ; Restore callee-saved R13 (LIFO order)
+    pop r12                     ; Restore callee-saved R12
+    pop rbx                     ; Restore callee-saved RBX
+    ret                         ; Pop return RIP and return to _start
 
 ; ------------------------------------------------------------------------------
 ; Program Entry Point: int main(void)
@@ -110,28 +128,28 @@ reverse_string:
 _start:
     ; 1. Reverse string in-place
     ; C equivalent: my_reverse_string(msg);
-    lea rdi, [msg]
-    call reverse_string
+    lea rdi, [msg]              ; RDI = &msg[0] (1st SysV arg)
+    call reverse_string         ; Reverses "Assembly Rocks!" in .data in-place
 
     ; 2. Print reversed string to stdout
     ; C equivalent: write(1, msg, strlen(msg));
-    lea rdi, [msg]
-    call strlen
-    mov rdx, rax                ; byte count
-    mov rax, 1                  ; sys_write
-    mov rdi, 1                  ; stdout
-    lea rsi, [msg]              ; buffer
-    syscall
+    lea rdi, [msg]              ; RDI = &msg[0]
+    call strlen                 ; RAX = 15
+    mov rdx, rax                ; RDX = 15 (3rd syscall arg: byte count)
+    mov rax, 1                  ; RAX = SYS_write (1)
+    mov rdi, 1                  ; RDI = STDOUT_FILENO (1)
+    lea rsi, [msg]              ; RSI = &msg[0] (2nd syscall arg: buffer)
+    syscall                     ; Ring-3 -> Ring-0: writes "!skcoR ylbmessA"
 
     ; Print newline
-    mov rax, 1
-    mov rdi, 1
-    lea rsi, [newline]
-    mov rdx, 1
-    syscall
+    mov rax, 1                  ; RAX = SYS_write (1)
+    mov rdi, 1                  ; RDI = STDOUT_FILENO (1)
+    lea rsi, [newline]          ; RSI = &newline (10)
+    mov rdx, 1                  ; RDX = 1 byte
+    syscall                     ; Ring-3 -> Ring-0: writes '\n'
 
     ; Clean exit
     ; C equivalent: _exit(0);
-    mov rax, 60
-    xor rdi, rdi
-    syscall
+    mov rax, 60                 ; RAX = SYS_exit (60)
+    xor rdi, rdi                ; RDI = 0 (status = 0)
+    syscall                     ; Ring-3 -> Ring-0 trap: _exit(0)

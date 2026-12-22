@@ -5,6 +5,27 @@
 ; Assembler: NASM
 ;
 ; ==============================================================================
+; CPU Execution Visual — CALL/RET Stack & System V AMD64 Register Flow:
+;
+;   _start: RDI=10, RSI=20, RDX=30
+;          |
+;          v  call add_three_numbers  (RSP -= 8; [RSP] = return RIP; RIP = target)
+;   +-----------------------------------------------------------------------+
+;   | Stack:  [RSP] -> [ return RIP in _start ]                             |
+;   | ALU:    RAX = RDI(10) + RSI(20) + RDX(30) = 60                        |
+;   +-----------------------------------------------------------------------+
+;          |
+;          v  ret                     (RIP = [RSP]; RSP += 8; RAS predicts!)
+;   _start: RDI <-- RAX (60)
+;          |
+;          v  call square             (pushes new return RIP onto stack)
+;   +-----------------------------------------------------------------------+
+;   | ALU:    RAX = RDI(60) * RDI(60) = 3600                                |
+;   +-----------------------------------------------------------------------+
+;          |
+;          v  ret  -->  _start: sys_exit(0)
+;
+; ==============================================================================
 ; Equivalent C Code:
 ; ------------------------------------------------------------------------------
 ; #include <stdint.h>
@@ -40,10 +61,10 @@ global _start
 ;   RAX = return value (a + b + c)
 ; ------------------------------------------------------------------------------
 add_three_numbers:
-    mov rax, rdi        ; int64_t rax = a;
-    add rax, rsi        ; rax += b;
-    add rax, rdx        ; rax += c;
-    ret                 ; return rax; (pops return address from stack into RIP)
+    mov rax, rdi        ; RAX = a (1st SysV arg; leaf function needs no stack frame)
+    add rax, rsi        ; RAX += b (2nd SysV arg); updates RFLAGS
+    add rax, rdx        ; RAX += c (3rd SysV arg); return value in RAX
+    ret                 ; Pop 8-byte return RIP from [RSP], RSP += 8, Return Address Stack predicts
 
 ; ------------------------------------------------------------------------------
 ; Function: square
@@ -55,9 +76,9 @@ add_three_numbers:
 ;   RAX = return value (x * x)
 ; ------------------------------------------------------------------------------
 square:
-    mov rax, rdi        ; int64_t rax = x;
-    imul rax, rdi       ; rax = rax * x;
-    ret                 ; return rax;
+    mov rax, rdi        ; RAX = x (1st SysV arg)
+    imul rax, rdi       ; Signed 64-bit mul: RAX = x * x; updates CF/OF
+    ret                 ; Pop return RIP from [RSP] into RIP; RSP += 8
 
 ; ------------------------------------------------------------------------------
 ; Program Entry Point: int main(void)
@@ -67,24 +88,24 @@ _start:
     ; 1. Call add_three_numbers(10, 20, 30)
     ; C equivalent: int64_t sum = add_three_numbers(10, 20, 30);
     ; --------------------------------------------------------------------------
-    mov rdi, 10         ; 1st argument (a = 10)
-    mov rsi, 20         ; 2nd argument (b = 20)
-    mov rdx, 30         ; 3rd argument (c = 30)
-    call add_three_numbers
+    mov rdi, 10         ; RDI = 10 (1st SysV ABI arg: a)
+    mov rsi, 20         ; RSI = 20 (2nd SysV ABI arg: b)
+    mov rdx, 30         ; RDX = 30 (3rd SysV ABI arg: c)
+    call add_three_numbers  ; Push next RIP to [RSP-8], RSP-=8, jump to add_three_numbers
     ; Result is returned in RAX (= 60)
 
     ; --------------------------------------------------------------------------
     ; 2. Call square(sum) -> square(60) = 3600
     ; C equivalent: int64_t res = square(sum);
     ; --------------------------------------------------------------------------
-    mov rdi, rax        ; pass previous return value (RAX) as 1st argument (RDI)
-    call square
+    mov rdi, rax        ; RDI = RAX (60) — forward return value into 1st arg register
+    call square         ; Push next RIP to [RSP-8], RSP-=8, jump to square
     ; Result is returned in RAX (= 3600)
 
     ; --------------------------------------------------------------------------
     ; 3. Clean exit
     ; C equivalent: _exit(0);
     ; --------------------------------------------------------------------------
-    mov rax, 60         ; rax = SYS_exit (60)
-    xor rdi, rdi        ; rdi = 0 (status = 0)
-    syscall
+    mov rax, 60         ; RAX = SYS_exit (60)
+    xor rdi, rdi        ; RDI = 0 (status = 0; dependency-breaking zero idiom)
+    syscall             ; Ring-3 -> Ring-0 trap: _exit(0)

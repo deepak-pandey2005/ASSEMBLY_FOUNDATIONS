@@ -5,6 +5,24 @@
 ; Assembler: NASM
 ;
 ; ==============================================================================
+; CPU Execution Visual — Bitwise ALU, Barrel Shifter & Carry Flag (CF):
+;
+;   ┌─────────────────────────────────────────────────────────────────────────┐
+;   │ flags = 0b10110011 (0xB3)                                               │
+;   │   AND 0b00001111 ──> 0b00000011 (3)    [masks upper bits, CF=0, OF=0]   │
+;   │   OR  0b00001100 ──> 0b10111111 (0xBF) [sets bits 2 & 3, CF=0, OF=0]    │
+;   │   XOR 0b11111111 ──> 0b01001100 (0x4C) [toggles bits 0..7]              │
+;   │                                                                         │
+;   │ Barrel Shifter:                                                         │
+;   │   SHL (10 << 3):  [00001010] ──> [01010000] (80)   (0s shifted in R)    │
+;   │   SHR (80 >> 2):  [01010000] ──> [00010100] (20)   (0s shifted in L)    │
+;   │   SAR (-16 >> 2): [1111..11110000] ──> [1111..11111100] (-4) (sign rep) │
+;   │                                                                         │
+;   │ Bit Test (BT):                                                          │
+;   │   bt qword [flags], 4 ──> reads bit 4 of [flags] (1) ──> RFLAGS.CF = 1  │
+;   │                           (memory & register untouched!)                │
+;   └─────────────────────────────────────────────────────────────────────────┘
+; ==============================================================================
 ; Equivalent C Code:
 ; ------------------------------------------------------------------------------
 ; #include <stdint.h>
@@ -54,49 +72,49 @@ _start:
     ; 1. Bitwise AND (Masking bits)
     ; C equivalent: rax = flags & 0b00001111; // 3
     ; --------------------------------------------------------------------------
-    mov rax, [flags]
-    and rax, 0b00001111         ; Keep only lower 4 bits -> rax = 0b0011 (3)
+    mov rax, [flags]            ; Load 64-bit flags (0xB3) from .data -> RAX
+    and rax, 0b00001111         ; Keep only lower 4 bits -> RAX = 0b0011 (3); CF=0, OF=0, updates ZF/SF/PF
 
     ; --------------------------------------------------------------------------
     ; 2. Bitwise OR (Setting bits)
     ; C equivalent: rax = flags | 0b00001100;
     ; --------------------------------------------------------------------------
-    mov rax, [flags]
-    or  rax, 0b00001100         ; Set bits 2 and 3
+    mov rax, [flags]            ; Reload flags (0b10110011) -> RAX
+    or  rax, 0b00001100         ; Set bits 2 and 3 -> RAX = 0b10111111; CF=0, OF=0, updates ZF/SF/PF
 
     ; --------------------------------------------------------------------------
     ; 3. Bitwise XOR (Toggling bits or fast zeroing)
     ; C equivalent: rax = flags ^ 0b11111111;
     ; --------------------------------------------------------------------------
-    mov rax, [flags]
-    xor rax, 0b11111111         ; Invert lower byte
+    mov rax, [flags]            ; Reload flags (0b10110011) -> RAX
+    xor rax, 0b11111111         ; Invert lower 8 bits -> RAX = 0b01001100; CF=0, OF=0
 
     ; --------------------------------------------------------------------------
     ; 4. Bit Shifts (Logical)
     ; C equivalent: rax = (10 << 3) >> 2;
     ; --------------------------------------------------------------------------
-    mov rax, 10
-    shl rax, 3                  ; rax = 10 * (2^3) = 80 (Logical Shift Left)
-    shr rax, 2                  ; rax = 80 / (2^2) = 20 (Logical Shift Right)
+    mov rax, 10                 ; RAX = 10 (0b1010)
+    shl rax, 3                  ; Logical Shift Left by 3: RAX = 10 * 8 = 80; CF = last bit shifted out
+    shr rax, 2                  ; Logical Shift Right by 2: RAX = 80 / 4 = 20 (fills MSBs with 0)
 
     ; --------------------------------------------------------------------------
     ; 5. Arithmetic Shift Right (SAR) vs Logical (SHR)
     ; SAR preserves the sign bit (MSB), essential for signed negative numbers!
     ; C equivalent: result = (-16) >> 2; // -4
     ; --------------------------------------------------------------------------
-    mov rax, -16
-    sar rax, 2                  ; rax = -16 / 4 = -4 (sign bit 1 replicated)
-    mov [result], rax
+    mov rax, -16                ; RAX = 0xFFFFFFFFFFFFFFF0 (-16 in two's complement)
+    sar rax, 2                  ; Arithmetic Shift Right by 2: RAX = -4 (sign bit 1 replicated into MSBs)
+    mov [result], rax           ; Store -4 -> .bss[result]
 
     ; --------------------------------------------------------------------------
     ; 6. Bit Test (BT)
     ; Tests if bit index 4 is set without modifying register; copies bit to CF.
     ; C equivalent: bool is_set = (flags & (1 << 4)) != 0;
     ; --------------------------------------------------------------------------
-    bt  qword [flags], 4        ; checks bit 4 -> CF = 1
+    bt  qword [flags], 4        ; Tests bit 4 of [flags] (0b10110011) -> sets RFLAGS.CF = 1
 
     ; Clean exit
     ; C equivalent: _exit(0);
-    mov rax, 60
-    xor rdi, rdi
-    syscall
+    mov rax, 60                 ; RAX = SYS_exit (60)
+    xor rdi, rdi                ; RDI = 0 (zeroing idiom, ZF=1)
+    syscall                     ; Ring-3 -> Ring-0 kernel trap: _exit(0)
